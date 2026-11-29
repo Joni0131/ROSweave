@@ -1,0 +1,626 @@
+diff --git a/data/app.js b/data/app.js
+index 0be1781..8c16fb7 100644
+--- a/data/app.js
++++ b/data/app.js
+@@ -259,6 +259,7 @@ function readConfigFromDevice() {
+             }
+ 
+             updateUsedComponentsList();
++            generateConfig();
+             alert('Configuration loaded successfully!');
+         })
+         .catch(error => {
+@@ -266,5 +267,4 @@ function readConfigFromDevice() {
+             alert('Error loading configuration. Please try again.');
+         });
+     
+-    generateConfig();
+ }
+\ No newline at end of file
+diff --git a/data/components.js b/data/components.js
+index cc1624d..c98f91a 100644
+--- a/data/components.js
++++ b/data/components.js
+@@ -1,11 +1,15 @@
+ class Component {
+     constructor(type, name) {
+-        this.type = type;
+-        this.name = name || `${type}_${Math.floor(Math.random() * 1000)}`;
++        this.type = Component.normalizeName(type);
++        this.name = Component.normalizeName(name || `${type}_${Math.floor(Math.random() * 1000)}`);
+         this.pins = [];
+         this.config = {};
+         this.config.topicUpdateInterval = 1000; // Default update interval in ms
+     }
++
++    static normalizeName(value) {
++        return String(value).trim().replace(/[^A-Za-z0-9_]/g, '_').slice(0, 64);
++    }
+     
+     addPin(pinNumber, pinName, capability) {
+         // Validate pin capability
+@@ -57,7 +61,7 @@ class Component {
+     
+     // Update component from config form
+     updateFromForm() {
+-        this.name = document.getElementById('component-name').value;
++        this.name = Component.normalizeName(document.getElementById('component-name').value);
+         this.config.topicUpdateInterval = parseInt(document.getElementById('topic-update-interval').value, 10) || 1000;
+     }
+     
+@@ -330,6 +334,15 @@ class HC_SR04Component extends Component {
+         super('HC_SR04', name);
+     }
+ 
++    addPin(pinNumber, pinName) {
++        if (this.pins.length >= 2) {
++            alert('HC-SR04 requires exactly one trigger pin and one echo pin.');
++            return;
++        }
++        const role = this.pins.length === 0 ? 'trigger' : 'echo';
++        super.addPin(pinNumber, pinName, role);
++    }
++
+         getConfigHtml() {
+         return `
+             ${super.getConfigHtml()}
+@@ -360,7 +373,7 @@ class HC_SR04Component extends Component {
+     }
+ 
+     isCapabilityValid(capability) {
+-        return capability === 'gpio';
++        return capability === 'trigger' || capability === 'echo';
+     }
+ }
+     
+diff --git a/data/index.html b/data/index.html
+index cdcf6ce..077dadf 100644
+--- a/data/index.html
++++ b/data/index.html
+@@ -18,10 +18,6 @@
+                     <h2>Available Components</h2>
+                     <ul id="component-list">
+                         <li data-component-type="Servo">Servo</li>
+-                        <li data-component-type="IMU">IMU</li>
+-                        <li data-component-type="LED">LED</li>
+-                        <li data-component-type="Button">Button</li>
+-                        <li data-component-type="Sensor">Sensor</li>
+                         <li data-component-type="HC_SR04">HC-SR04</li>
+                     </ul>
+                 </div>
+diff --git a/include/Configuration.h b/include/Configuration.h
+index 2fa335e..c334c13 100644
+--- a/include/Configuration.h
++++ b/include/Configuration.h
+@@ -29,9 +29,9 @@ private:
+     int max_services;
+     int max_subscribers;
+     const char* node_name;
+-    MicroRosPublishers *publishers;
+-    MicroRosServices *services;
+-    MicroRosSubscribers *subscribers;
++    MicroRosPublishers *publishers = nullptr;
++    MicroRosServices *services = nullptr;
++    MicroRosSubscribers *subscribers = nullptr;
+ 
+     // Container to store component instances
+     std::map<std::string, void *> components;
+@@ -58,7 +58,7 @@ public:
+ 
+     void spin();
+ 
+-    void setupHW();
++    bool setupHW();
+ 
+     // Method to retrieve a component by name
+     template <typename T>
+diff --git a/lib/CoreComponents/include/GeneralRosDefinitions.h b/lib/CoreComponents/include/GeneralRosDefinitions.h
+index b6de113..17c5a9d 100644
+--- a/lib/CoreComponents/include/GeneralRosDefinitions.h
++++ b/lib/CoreComponents/include/GeneralRosDefinitions.h
+@@ -7,22 +7,23 @@
+ 
+ void error_loop();
+ 
+-#define RCCHECK(fn)               \
+-  {                               \
+-    rcl_ret_t temp_rc = fn;       \
+-    if ((temp_rc != RCL_RET_OK))  \
+-    {                             \
+-      log_e("An error occured %d", fn); \
+-      error_loop();               \
+-    }                             \
++#define RCCHECK(fn)                         \
++  {                                         \
++    rcl_ret_t temp_rc = (fn);               \
++    if (temp_rc != RCL_RET_OK)              \
++    {                                       \
++      log_e("ROS error %d: %s", temp_rc, #fn); \
++      error_loop();                         \
++    }                                       \
+   }
+   
+-#define RCSOFTCHECK(fn)          \
+-  {                              \
+-    rcl_ret_t temp_rc = fn;      \
+-    if ((temp_rc != RCL_RET_OK)) \
+-    {                            \
+-    }                            \
++#define RCSOFTCHECK(fn)                     \
++  {                                         \
++    rcl_ret_t temp_rc = (fn);               \
++    if (temp_rc != RCL_RET_OK)              \
++    {                                       \
++      log_w("ROS error %d: %s", temp_rc, #fn); \
++    }                                       \
+   }
+ 
+ #endif
+\ No newline at end of file
+diff --git a/lib/Motor/include/Motor.h b/lib/Motor/include/Motor.h
+index 2ad4519..2ee5271 100644
+--- a/lib/Motor/include/Motor.h
++++ b/lib/Motor/include/Motor.h
+@@ -15,7 +15,7 @@ class Motor
+ {
+ protected:
+     /* data */
+-    std::vector<PinConfiguration> *pin_config;
++    std::vector<PinConfiguration> pin_config;
+     MicroRosPublishers *publishers;
+     MicroRosSubscribers *subscribers;
+     MicroRosServices *services;
+@@ -25,7 +25,7 @@ protected:
+     void configurePins();
+ 
+ public:
+-    Motor(std::vector<PinConfiguration> *pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services); 
++    Motor(const std::vector<PinConfiguration> &pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services);
+     ~Motor();
+ };
+ 
+diff --git a/lib/Motor/include/ServoMotor.h b/lib/Motor/include/ServoMotor.h
+index 12df931..fd3903a 100644
+--- a/lib/Motor/include/ServoMotor.h
++++ b/lib/Motor/include/ServoMotor.h
+@@ -25,7 +25,8 @@ private:
+     ServoMotorType type;
+     int min_angle = 0;
+     int max_angle = 180;
+-    void registerCallbacks();
++    bool initialized = false;
++    bool registerCallbacks();
+ public:
+     
+     struct ServoMotorFactoryResult {
+@@ -34,12 +35,13 @@ public:
+         GeneralTopic* infoTopic;
+     }; 
+ 
+-    ServoMotor(std::vector<PinConfiguration> *pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services, ServoMotorType type);
++    ServoMotor(const std::vector<PinConfiguration> &pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services, ServoMotorType type);
+     ~ServoMotor();
+ 
+     void initTopics();
+     void targetCallback(const void *msgin);
+     void infoCallback(rcl_timer_t *timer, int64_t last_call_time);
++    bool isInitialized() const { return initialized; }
+ 
+     static ServoMotorFactoryResult createFromJsonServo(
+         const char* name,
+diff --git a/lib/Motor/src/Motor.cpp b/lib/Motor/src/Motor.cpp
+index 71f1762..a4a0d5e 100644
+--- a/lib/Motor/src/Motor.cpp
++++ b/lib/Motor/src/Motor.cpp
+@@ -1,6 +1,6 @@
+ #include "Motor.h"
+ 
+-Motor::Motor(std::vector<PinConfiguration> *pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services)
++Motor::Motor(const std::vector<PinConfiguration> &pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services)
+ {
+     this->pin_config = pin_config;
+     this->publishers = publishers;
+@@ -18,9 +18,9 @@ Motor::~Motor()
+ 
+ void Motor::configurePins()
+ {
+-    for (int i = 0; i < this->pin_config->size(); i++)
++    for (size_t i = 0; i < this->pin_config.size(); i++)
+     {
+-        pinMode(this->pin_config->at(i).pin, this->pin_config->at(i).mode);
+-        digitalWrite(this->pin_config->at(i).pin, this->pin_config->at(i).value);
++        pinMode(this->pin_config.at(i).pin, this->pin_config.at(i).mode);
++        digitalWrite(this->pin_config.at(i).pin, this->pin_config.at(i).value);
+     }
+ }
+\ No newline at end of file
+diff --git a/lib/Motor/src/ServoMotor.cpp b/lib/Motor/src/ServoMotor.cpp
+index 8f6dac6..e9ff8df 100644
+--- a/lib/Motor/src/ServoMotor.cpp
++++ b/lib/Motor/src/ServoMotor.cpp
+@@ -2,11 +2,15 @@
+ #include <functional>
+ #include <iostream>
+ 
+-ServoMotor::ServoMotor(std::vector<PinConfiguration> *pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services, ServoMotorType type) : Motor(pin_config, targetTopic, infoTopic, publishers, subscribers, services)
++ServoMotor::ServoMotor(const std::vector<PinConfiguration> &pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services, ServoMotorType type) : Motor(pin_config, targetTopic, infoTopic, publishers, subscribers, services)
+ {
+     this->type = type;
+     this->myServo.setPeriodHertz(50);
+-    this->myServo.attach(this->pin_config->at(0).pin);
++    if (this->pin_config.empty())
++    {
++        return;
++    }
++    this->myServo.attach(this->pin_config.at(0).pin);
+ 
+     if(type == SG90_180){
+         this->min_angle = 0;
+@@ -17,7 +21,7 @@ ServoMotor::ServoMotor(std::vector<PinConfiguration> *pin_config, GeneralTopic *
+     }
+ 
+     this->initTopics();
+-    this->registerCallbacks();
++    this->initialized = this->registerCallbacks();
+ }
+ 
+ ServoMotor::~ServoMotor()
+@@ -37,15 +41,20 @@ void ServoMotor::initTopics(){
+ 
+ }
+ 
+-void ServoMotor::registerCallbacks()
++bool ServoMotor::registerCallbacks()
+ {
+     Serial.println("[ServoMotor] Registering publisher and subscriber callbacks");
+-    this->publishers->registerPublisher(this->infoTopic,[this](rcl_timer_t *timer, uint64_t currentTime) {
++    if (this->publishers->registerPublisher(this->infoTopic,[this](rcl_timer_t *timer, uint64_t currentTime) {
+         this->infoCallback(timer,currentTime);
+-    });
++    }) < 0) {
++        return false;
++    }
+     Serial.println("[ServoMotor] Registering subscriber callback");
+-    this->subscribers->registerSubscriber(this->targetTopic, ON_NEW_DATA, SERVOMOTOR_targetCallbackWrapper, this);
++    if (this->subscribers->registerSubscriber(this->targetTopic, ON_NEW_DATA, SERVOMOTOR_targetCallbackWrapper, this) < 0) {
++        return false;
++    }
+     Serial.println("[ServoMotor] Subscriber callback registered");
++    return true;
+ }
+ 
+ void ServoMotor::targetCallback(const void *msgin)
+@@ -134,7 +143,15 @@ ServoMotor::ServoMotorFactoryResult ServoMotor::createFromJsonServo(const char *
+ 
+     // Create and initialize the ServoMotor
+     Serial.println("[createComponentServo] Creating ServoMotor instance...");
+-    result.servo = new ServoMotor(&pin_config, result.targetTopic, result.infoTopic, publishers, subscribers, services, motorType);
++    result.servo = new ServoMotor(pin_config, result.targetTopic, result.infoTopic, publishers, subscribers, services, motorType);
++    if (!result.servo->isInitialized())
++    {
++        delete result.servo;
++        delete result.targetTopic;
++        delete result.infoTopic;
++        result = {nullptr, nullptr, nullptr};
++        return result;
++    }
+     Serial.printf("[createComponentServo] ServoMotor '%s' initialized.\n", name);
+ 
+     return result;
+diff --git a/lib/MyWebserver/src/MyWebServer.cpp b/lib/MyWebserver/src/MyWebServer.cpp
+index c4bcff5..b67a256 100644
+--- a/lib/MyWebserver/src/MyWebServer.cpp
++++ b/lib/MyWebserver/src/MyWebServer.cpp
+@@ -1,4 +1,5 @@
+ #include "MyWebServer.h"
++#include <ArduinoJson.h>
+ 
+ MyWebServer::MyWebServer()
+ {
+@@ -146,14 +147,48 @@ void MyWebServer::handleSaveConfig()
+     if (this->server->hasArg("plain"))
+     {
+         String body = this->server->arg("plain");
+-        File configFile = SPIFFS.open("/config.json", "w");
++        if (body.length() > 16384)
++        {
++            this->server->send(413, "text/plain", "Configuration is too large");
++            return;
++        }
++
++        JsonDocument document;
++        DeserializationError error = deserializeJson(document, body);
++        if (error || !document["wifi"].is<JsonObject>() || !document["components"].is<JsonArray>())
++        {
++            this->server->send(400, "text/plain", "Invalid configuration JSON");
++            return;
++        }
++
++        File configFile = SPIFFS.open("/config.tmp", "w");
+         if (!configFile)
+         {
+             this->server->send(500, "text/plain", "Failed to open config file for writing");
+             return;
+         }
+-        configFile.print(body);
++        size_t bytesWritten = configFile.print(body);
+         configFile.close();
++        if (bytesWritten != body.length())
++        {
++            SPIFFS.remove("/config.tmp");
++            this->server->send(500, "text/plain", "Failed to write complete configuration");
++            return;
++        }
++        SPIFFS.remove("/config.bak");
++        if (SPIFFS.exists("/config.json") && !SPIFFS.rename("/config.json", "/config.bak"))
++        {
++            SPIFFS.remove("/config.tmp");
++            this->server->send(500, "text/plain", "Failed to preserve current configuration");
++            return;
++        }
++        if (!SPIFFS.rename("/config.tmp", "/config.json"))
++        {
++            SPIFFS.rename("/config.bak", "/config.json");
++            this->server->send(500, "text/plain", "Failed to activate configuration");
++            return;
++        }
++        SPIFFS.remove("/config.bak");
+         this->server->send(200, "application/json", "{\"status\":\"success\"}");
+         Serial.println("Configuration saved successfully.");
+     }
+diff --git a/lib/RangeSensor/include/HC-SR04.h b/lib/RangeSensor/include/HC-SR04.h
+index cab2ef5..dd32155 100644
+--- a/lib/RangeSensor/include/HC-SR04.h
++++ b/lib/RangeSensor/include/HC-SR04.h
+@@ -20,12 +20,13 @@ class HC_SR04
+ {
+ private:
+     /* data */
+-    NewPing *sonar;
++    NewPing *sonar = nullptr;
+     GeneralTopic *infoTopic;
+     MicroRosPublishers *publishers;
+ 
+     void initTopics();
+-    void registerCallbacks();
++    bool registerCallbacks();
++    bool initialized = false;
+ 
+ public:
+ 
+@@ -38,6 +39,7 @@ public:
+     ~HC_SR04();
+ 
+     void infoCallback(rcl_timer_t *timer, int64_t last_call_time);
++    bool isInitialized() const { return initialized; }
+ 
+     static HC_SR04FactoryResult createFromJsonHC_SR04(
+         const char *name,
+diff --git a/lib/RangeSensor/src/HC-SR04.cpp b/lib/RangeSensor/src/HC-SR04.cpp
+index 0e006ed..19d8408 100644
+--- a/lib/RangeSensor/src/HC-SR04.cpp
++++ b/lib/RangeSensor/src/HC-SR04.cpp
+@@ -30,7 +30,7 @@ HC_SR04::HC_SR04(std::vector<PinConfiguration> *pin_config, GeneralTopic *infoTo
+     // Initialize topics
+     initTopics();
+     // Register callbacks for the info topic
+-    registerCallbacks();
++    initialized = registerCallbacks();
+ }
+ 
+ HC_SR04::~HC_SR04()
+@@ -76,11 +76,11 @@ void HC_SR04::infoCallback(rcl_timer_t *timer, int64_t last_call_time)
+     RCSOFTCHECK(rcl_publish(this->publishers->getPublisher(this->infoTopic->getID()), msg, NULL));
+ }
+ 
+-void HC_SR04::registerCallbacks()
++bool HC_SR04::registerCallbacks()
+ {
+     Serial.println("[HC_SR04] Registering publisher and subscriber callbacks");
+-    this->publishers->registerPublisher(this->infoTopic, [this](rcl_timer_t *timer, uint64_t currentTime)
+-                                        { this->infoCallback(timer, currentTime); });
++    return this->publishers->registerPublisher(this->infoTopic, [this](rcl_timer_t *timer, uint64_t currentTime)
++                                               { this->infoCallback(timer, currentTime); }) >= 0;
+ }
+ 
+ HC_SR04::HC_SR04FactoryResult HC_SR04::createFromJsonHC_SR04(
+@@ -98,6 +98,13 @@ HC_SR04::HC_SR04FactoryResult HC_SR04::createFromJsonHC_SR04(
+     int updateInterval = component["config"]["topicUpdateInterval"].as<int>();
+     Serial.printf("[createComponentHC-SR04] updateInterval: %d\n", updateInterval);
+ 
++    JsonArray pinArray = component["pins"];
++    if (updateInterval <= 0 || pinArray.size() != 2)
++    {
++        Serial.println("[createComponentHC-SR04] Exactly two pins and a positive update interval are required.");
++        return result;
++    }
++
+     // Initialize topics
+     Serial.println("[createComponentHC-SR04] Initializing topics...");
+     result.infoTopic = new GeneralTopic(
+@@ -105,14 +112,13 @@ HC_SR04::HC_SR04FactoryResult HC_SR04::createFromJsonHC_SR04(
+     Serial.println("[createComponentHC-SR04] Topics initialized.");
+ 
+     // Extract pin configuration
+-    JsonArray pinArray = component["pins"];
+     Serial.printf("[createComponentHC-SR04] pinArray size: %d\n", pinArray.size());
+     std::vector<PinConfiguration> pin_config;
+     for (int i = 0; i < pinArray.size(); i++)
+     {
+         PinConfiguration pin;
+         pin.pin = pinArray[i]["number"];
+-        pin.mode = 0;
++        pin.mode = i == 0 ? OUTPUT : INPUT;
+         pin.value = 0;
+         pin_config.push_back(pin);
+         Serial.printf("[createComponentHC-SR04] Pin %d: pin=%d, mode=%d, value=%d\n", i, pin.pin, pin.mode, pin.value);
+@@ -121,6 +127,13 @@ HC_SR04::HC_SR04FactoryResult HC_SR04::createFromJsonHC_SR04(
+     // Create and initialize the HC_SR04
+     Serial.println("[createComponentHC-SR04] Creating HC_SR04 instance...");
+     result.sensor = new HC_SR04(&pin_config, result.infoTopic, publishers);
++    if (!result.sensor->isInitialized())
++    {
++        delete result.sensor;
++        delete result.infoTopic;
++        result = {nullptr, nullptr};
++        return result;
++    }
+     Serial.printf("[createComponentHC-SR04] HC_SR04 '%s' initialized.\n", name);
+ 
+     return result;
+diff --git a/platformio.ini b/platformio.ini
+index 534e405..de19d99 100644
+--- a/platformio.ini
++++ b/platformio.ini
+@@ -20,7 +20,7 @@ lib_deps =
+ 	bblanchon/ArduinoJson @ ^7.4.1
+ 	teckel12/NewPing@^1.9.7
+ monitor_speed = 115200
+-board_build.fielsystem = SPIFFS
++board_build.filesystem = SPIFFS
+ upload_port = /dev/ttyACM1
+ upload_speed = 2000000
+ debug_tool = esp-builtin
+diff --git a/src/Configuration.cpp b/src/Configuration.cpp
+index 08ef4e6..754429d 100644
+--- a/src/Configuration.cpp
++++ b/src/Configuration.cpp
+@@ -65,6 +65,10 @@ void Configuration::createSubscribers()
+ 
+ void Configuration::spin()
+ {
++    if (!this->publishers || !this->services || !this->subscribers)
++    {
++        return;
++    }
+     this->publishers->spinPub();
+     this->services->spinSrv();
+     this->subscribers->spinSub();
+@@ -101,13 +105,13 @@ bool Configuration::initSPIFFS()
+     }
+ }
+ 
+-void Configuration::setupHW()
++bool Configuration::setupHW()
+ {
+     // Prepare the file system
+     if (!initSPIFFS())
+     {
+         Serial.println("Failed to initialize SPIFFS.");
+-        return;
++        return false;
+     }else{
+         Serial.println("Initilized SPIFFS");
+     }
+@@ -118,7 +122,7 @@ void Configuration::setupHW()
+     if (!configFile)
+     {
+         Serial.println("Failed to open config file.");
+-        return;
++        return false;
+     }else{
+         Serial.println("Opened config file.");
+     }
+@@ -135,7 +139,7 @@ void Configuration::setupHW()
+     if (error)
+     {
+         Serial.println("Failed to parse config file.");
+-        return;
++        return false;
+     }
+ 
+     // Extract the wifi configuration
+@@ -146,26 +150,29 @@ void Configuration::setupHW()
+     const char *ip_str = doc["wifi"]["ip"];
+     Serial.print("Parsed ssid:");
+     Serial.println(ssid);
+-    Serial.print("Parsed password:");
+-    Serial.println(password);
+     Serial.print("Parsed ip_str:");
+-    Serial.println(ip_str);
++    Serial.println(ip_str ? ip_str : "<missing>");
+     IPAddress ip;
+-    if (sscanf(ip_str, "%hhu.%hhu.%hhu.%hhu", &ip[0], &ip[1], &ip[2], &ip[3]) != 4)
++    if (!ip_str || sscanf(ip_str, "%hhu.%hhu.%hhu.%hhu", &ip[0], &ip[1], &ip[2], &ip[3]) != 4)
+     {
+         Serial.println("Failed to parse IP address.");
+-        return;
++        return false;
+     }
+ 
+     // Extract the port convert string to int
+     const char *port_str = doc["wifi"]["port"];
+     Serial.print("Parsed port_str:");
+-    Serial.println(port_str);
++    Serial.println(port_str ? port_str : "<missing>");
++    if (!port_str)
++    {
++        Serial.println("Failed to parse port.");
++        return false;
++    }
+     int port = atoi(port_str);
+-    if (port == 0)
++    if (port < 1 || port > 65535)
+     {
+         Serial.println("Failed to parse port.");
+-        return;
++        return false;
+     }
+     configWifi(ssid, password, ip, port); // Check order with old project again seems it is stuck here
+     Serial.println("Wifi configured.");
+@@ -180,6 +187,11 @@ void Configuration::setupHW()
+         JsonObject component = doc["components"][i];
+         const char *type = component["type"];
+         const char *name = component["name"];
++        if (!type || !name || name[0] == '\0')
++        {
++            Serial.printf("Component %d has missing type or name.\n", i);
++            continue;
++        }
+         Serial.printf("Initializing Component %d: %s (%s)\n", i, name, type);
+ 
+         // Use a factory function to create components
+@@ -190,10 +202,15 @@ void Configuration::setupHW()
+     }
+ 
+     Serial.println("Components configured.");
++    return true;
+ }
+ 
+ bool Configuration::createComponent(const char *type, const char *name, JsonObject &component)
+ {
++    if (!type || !name)
++    {
++        return false;
++    }
+     if (strcmp(type, "Servo") == 0)
+     {
+         return createComponentServo(name, component);
+diff --git a/src/main.cpp b/src/main.cpp
+index 5531c4d..1f805d7 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -29,12 +29,19 @@ void setup() {
+     config = new Configuration(NODE_NAME, SPINTIME_MS, MAX_PUBLISHER, MAX_SERVICES, MAX_SUBSCRIBER);
+     Serial.println("Booting into operational mode...");
+     delay(2000);
+-    config->setupHW();
+-    loopFunction = []() { config->spin(); }; // Assign operational mode to loopFunction
++    if (config->setupHW()) {
++      loopFunction = []() { config->spin(); };
++    } else {
++      Serial.println("Operational setup failed. Reboot in configuration mode to repair the configuration.");
++    }
+   }
+   delay(1000); // Allow some time for the setup to complete
+ }
+ 
+ void loop() {
+-  loopFunction(); // Call the assigned function
++  if (loopFunction) {
++    loopFunction();
++  } else {
++    delay(1000);
++  }
+ }
+\ No newline at end of file

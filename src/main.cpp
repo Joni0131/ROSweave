@@ -29,12 +29,19 @@ void setup() {
     config = new Configuration(NODE_NAME, SPINTIME_MS, MAX_PUBLISHER, MAX_SERVICES, MAX_SUBSCRIBER);
     Serial.println("Booting into operational mode...");
     delay(2000);
-    config->setupHW();
-    loopFunction = []() { config->spin(); }; // Assign operational mode to loopFunction
+    if (config->setupHW()) {
+      loopFunction = []() { config->spin(); };
+    } else {
+      Serial.println("Operational setup failed. Reboot in configuration mode to repair the configuration.");
+    }
   }
   delay(1000); // Allow some time for the setup to complete
 }
 
 void loop() {
-  loopFunction(); // Call the assigned function
+  if (loopFunction) {
+    loopFunction();
+  } else {
+    delay(1000);
+  }
 }

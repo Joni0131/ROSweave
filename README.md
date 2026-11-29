@@ -53,6 +53,25 @@ First the Background MicroRos components are setup.
 
 Based on the configuration generator functions are called to create objects of the component type.
 
+#### Published and subscribed topics
+
+Components use standard ROS 2 message types, so the topics can be consumed by Nav2, `robot_state_publisher`, and the usual ROS tools:
+
+| Component | Direction | Topic | Type | Notes |
+|---|---|---|---|---|
+| Servo `SG90_180` | subscribe | `<name>_target` | `std_msgs/msg/Float64` | target angle in radians |
+| Servo `SG90_360` | subscribe | `<name>_target` | `std_msgs/msg/Float64` | target angular velocity in rad/s |
+| Servo | publish | `<name>_info` | `sensor_msgs/msg/JointState` | one joint; uses `config.jointName` and `config.frameId` |
+| HC-SR04 | publish | `<name>_info` | `sensor_msgs/msg/Range` | uses `config.frameId`, `minRange`, `maxRange`, `variance`, and `fieldOfView` |
+
+`<name>` is the component name from the web UI. The servo joint name defaults to the component name; set `jointName` to the matching URDF joint (for example `front_left_steer_joint`). `frameId` defaults to `base_link`.
+
+The HC-SR04 defaults are `minRange = 0.02 m`, `maxRange = 4.0 m`, `variance = 0.01 m^2`, and a 30 degree field of view. A missing echo publishes `maxRange`, which tells Nav2 "no obstacle" instead of "obstacle at zero".
+
+#### Device definition (planned)
+
+The configuration already carries per-component `frameId` and `jointName`, so sensor placement is expressed in the same frame tree as the robot model. The web UI preserves an optional top-level `robot` object, so a future upload step can add the robot geometry and sensor placement without changing the firmware contract.
+
 ### Loop
 
 During the loop all publisher, subscriber and services are spinning with a set frequency, that is much faster than the frequency of the publishers. 

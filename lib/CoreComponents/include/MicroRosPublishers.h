@@ -28,14 +28,14 @@ private:
     int spintime_ms;
     const int timeout_ms = 1000;
 
-    void createPublisher(rosidl_message_type_support_t type_support, char *topic_name);
+    bool createPublisher(rosidl_message_type_support_t type_support, char *topic_name);
 
     /// @brief Create a timer
     /// @param time_out Timeout duration in milliseconds
     /// @param timer_callback Callback function to be called on timer expiration
-    void createTimer(int time_out, std::function<void(rcl_timer_t *,int64_t)> timer_callback);
+    bool createTimer(int time_out, std::function<void(rcl_timer_t *,int64_t)> timer_callback);
     void createExecutor();
-    void addPublisherToExecutor(int id);
+    bool addPublisherToExecutor(int id);
 
     // Static wrapper function for timer callbacks
     static void timerCallbackWrapper(rcl_timer_t *timer, int64_t last_call_time);
@@ -51,6 +51,12 @@ public:
     void spinPub();
 
     int getPublisherCount();
+    bool canRegisterPublisher() const { return this->current_publishers < this->max_publishers; }
+
+    /// Remove the most recently registered publisher and its timer. Used to
+    /// roll back a component whose second registration failed, so a timer can
+    /// never keep calling into a deleted component.
+    bool unregisterLastPublisher();
 };
 
 #endif

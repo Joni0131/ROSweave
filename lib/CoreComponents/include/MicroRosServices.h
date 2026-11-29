@@ -37,6 +37,7 @@ public:
     void spinSrv();
 
     int getServiceCount();
+    bool canRegisterService() const { return this->current_services < this->max_services; }
 
 };
 

@@ -3,6 +3,7 @@
 
 #include <rosidl_runtime_c/message_type_support_struct.h>
 #include <rosidl_runtime_c/service_type_support_struct.h>
+#include <cstddef>
 
 typedef struct srv_msg
 {
@@ -14,16 +15,21 @@ class GeneralTopic
 {
 private:
     char *name;
-    void *msg;
-    srv_msg service;
-    rosidl_message_type_support_t msg_type_support;
-    rosidl_service_type_support_t srv_type_support;
+    void *msg = nullptr;
+    srv_msg service{};
+    rosidl_message_type_support_t msg_type_support{};
+    rosidl_service_type_support_t srv_type_support{};
     int timeout; // in ns
-    int id;
+    int id = -1;
     bool is_service;
+    void (*msg_init)(void *) = nullptr;
+    void (*msg_fini)(void *) = nullptr;
 
 public:
-    GeneralTopic(char *name, size_t name_size, size_t msg_size, int timeout, rosidl_message_type_support_t msg_type_support);
+    GeneralTopic(char *name, size_t name_size, size_t msg_size, int timeout,
+                 rosidl_message_type_support_t msg_type_support,
+                 void (*msg_init)(void *) = nullptr,
+                 void (*msg_fini)(void *) = nullptr);
     GeneralTopic(char *name, size_t name_size, size_t req_size, size_t res_size, int timeout, rosidl_service_type_support_t srv_type_support);
     ~GeneralTopic();
 

@@ -1,6 +1,6 @@
 #include "Motor.h"
 
-Motor::Motor(std::vector<PinConfiguration> *pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services)
+Motor::Motor(const std::vector<PinConfiguration> &pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services)
 {
     this->pin_config = pin_config;
     this->publishers = publishers;
@@ -18,9 +18,9 @@ Motor::~Motor()
 
 void Motor::configurePins()
 {
-    for (int i = 0; i < this->pin_config->size(); i++)
+    for (size_t i = 0; i < this->pin_config.size(); i++)
     {
-        pinMode(this->pin_config->at(i).pin, this->pin_config->at(i).mode);
-        digitalWrite(this->pin_config->at(i).pin, this->pin_config->at(i).value);
+        pinMode(this->pin_config.at(i).pin, this->pin_config.at(i).mode);
+        digitalWrite(this->pin_config.at(i).pin, this->pin_config.at(i).value);
     }
 }

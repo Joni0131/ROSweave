@@ -29,9 +29,9 @@ private:
     int max_services;
     int max_subscribers;
     const char* node_name;
-    MicroRosPublishers *publishers;
-    MicroRosServices *services;
-    MicroRosSubscribers *subscribers;
+    MicroRosPublishers *publishers = nullptr;
+    MicroRosServices *services = nullptr;
+    MicroRosSubscribers *subscribers = nullptr;
 
     // Container to store component instances
     std::map<std::string, void *> components;
@@ -58,7 +58,7 @@ public:
 
     void spin();
 
-    void setupHW();
+    bool setupHW();
 
     // Method to retrieve a component by name
     template <typename T>

@@ -65,6 +65,10 @@ void Configuration::createSubscribers()
 
 void Configuration::spin()
 {
+    if (!this->publishers || !this->services || !this->subscribers)
+    {
+        return;
+    }
     this->publishers->spinPub();
     this->services->spinSrv();
     this->subscribers->spinSub();
@@ -84,58 +88,73 @@ bool Configuration::initSPIFFS()
         Serial.println("Failed to start SPIFFS.");
         return false;
     }
-    else
+
+    Serial.println("SPIFFS started.");
+    // The web UI keeps a backup while it swaps the active file. Accept either
+    // file so a power loss between the two renames is recoverable at boot.
+    if (!SPIFFS.exists("/config.json") && !SPIFFS.exists("/config.bak"))
     {
-        Serial.println("SPIFFS started.");
-        // Check if the server folder exists
-        if (!SPIFFS.exists("/config.json"))
-        {
-            Serial.println("Config not found.");
-            return false; 
-        }
-        else
-        {
-            Serial.println("Config found.");
-            return true;
-        }
+        Serial.println("Config not found (neither /config.json nor /config.bak).");
+        return false;
     }
+
+    Serial.println("Config found.");
+    return true;
 }
 
-void Configuration::setupHW()
+bool Configuration::setupHW()
 {
     // Prepare the file system
     if (!initSPIFFS())
     {
         Serial.println("Failed to initialize SPIFFS.");
-        return;
+        return false;
     }else{
         Serial.println("Initilized SPIFFS");
     }
 
-    // Initilize the json document
+    // Load /config.json, falling back to /config.bak when the active file is
+    // missing or unparseable. This closes the power-loss window between the
+    // two renames performed by the web UI's atomic save.
     JsonDocument doc;
-    File configFile = SPIFFS.open("/config.json", "r");
-    if (!configFile)
+    bool configLoaded = false;
+    const char *configPaths[] = {"/config.json", "/config.bak"};
+    for (const char *path : configPaths)
     {
-        Serial.println("Failed to open config file.");
-        return;
-    }else{
-        Serial.println("Opened config file.");
+        if (!SPIFFS.exists(path))
+        {
+            continue;
+        }
+
+        File configFile = SPIFFS.open(path, "r");
+        if (!configFile)
+        {
+            Serial.printf("Failed to open %s.\n", path);
+            continue;
+        }
+
+        size_t size = configFile.size();
+        char *buffer = new char[size + 1];
+        configFile.readBytes(buffer, size);
+        buffer[size] = '\0'; // Null-terminate the string
+        configFile.close();
+
+        DeserializationError error = deserializeJson(doc, buffer);
+        delete[] buffer;
+        if (!error)
+        {
+            Serial.printf("Loaded configuration from %s.\n", path);
+            configLoaded = true;
+            break;
+        }
+
+        Serial.printf("Failed to parse %s: %s\n", path, error.c_str());
+        doc.clear();
     }
-    size_t size = configFile.size();
-    char *buffer = new char[size + 1];
-    Serial.println("Reading bytes...");
-    configFile.readBytes(buffer, size);
-    buffer[size] = '\0'; // Null-terminate the string
-    configFile.close();
-    Serial.println("Closed File");
-    DeserializationError error = deserializeJson(doc, buffer);
-    Serial.println("Deserialized Json.");
-    delete[] buffer; // Free the buffer
-    if (error)
+    if (!configLoaded)
     {
-        Serial.println("Failed to parse config file.");
-        return;
+        Serial.println("No valid configuration file found.");
+        return false;
     }
 
     // Extract the wifi configuration
@@ -146,26 +165,33 @@ void Configuration::setupHW()
     const char *ip_str = doc["wifi"]["ip"];
     Serial.print("Parsed ssid:");
     Serial.println(ssid);
+    // Kept intentionally: the WiFi credential model is deliberate and the
+    // serial log is used during bring-up.
     Serial.print("Parsed password:");
     Serial.println(password);
     Serial.print("Parsed ip_str:");
-    Serial.println(ip_str);
+    Serial.println(ip_str ? ip_str : "<missing>");
     IPAddress ip;
-    if (sscanf(ip_str, "%hhu.%hhu.%hhu.%hhu", &ip[0], &ip[1], &ip[2], &ip[3]) != 4)
+    if (!ip_str || sscanf(ip_str, "%hhu.%hhu.%hhu.%hhu", &ip[0], &ip[1], &ip[2], &ip[3]) != 4)
     {
         Serial.println("Failed to parse IP address.");
-        return;
+        return false;
     }
 
     // Extract the port convert string to int
     const char *port_str = doc["wifi"]["port"];
     Serial.print("Parsed port_str:");
-    Serial.println(port_str);
-    int port = atoi(port_str);
-    if (port == 0)
+    Serial.println(port_str ? port_str : "<missing>");
+    if (!port_str)
     {
         Serial.println("Failed to parse port.");
-        return;
+        return false;
+    }
+    int port = atoi(port_str);
+    if (port < 1 || port > 65535)
+    {
+        Serial.println("Failed to parse port.");
+        return false;
     }
     configWifi(ssid, password, ip, port); // Check order with old project again seems it is stuck here
     Serial.println("Wifi configured.");
@@ -175,25 +201,46 @@ void Configuration::setupHW()
     Serial.println("ROS2 entities created.");
 
     // Iterate over each component
-    for (int i = 0; i < doc["components"].size(); i++)
+    const size_t componentCount = doc["components"].size();
+    size_t initializedComponents = 0;
+    for (size_t i = 0; i < componentCount; i++)
     {
         JsonObject component = doc["components"][i];
         const char *type = component["type"];
         const char *name = component["name"];
-        Serial.printf("Initializing Component %d: %s (%s)\n", i, name, type);
+        if (!type || !name || name[0] == '\0')
+        {
+            Serial.printf("Component %d has missing type or name.\n", (int)i);
+            continue;
+        }
+        Serial.printf("Initializing Component %d: %s (%s)\n", (int)i, name, type);
 
         // Use a factory function to create components
         if (!createComponent(type, name, component))
         {
             Serial.printf("Failed to initialize component: %s (%s)\n", name, type);
         }
+        else
+        {
+            initializedComponents++;
+        }
     }
 
-    Serial.println("Components configured.");
+    Serial.printf("Components configured: %d/%d initialized.\n", (int)initializedComponents, (int)componentCount);
+    if (componentCount > 0 && initializedComponents == 0)
+    {
+        Serial.println("No component could be initialized; refusing to report a working robot.");
+        return false;
+    }
+    return true;
 }
 
 bool Configuration::createComponent(const char *type, const char *name, JsonObject &component)
 {
+    if (!type || !name)
+    {
+        return false;
+    }
     if (strcmp(type, "Servo") == 0)
     {
         return createComponentServo(name, component);

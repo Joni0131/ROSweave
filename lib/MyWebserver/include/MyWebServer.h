@@ -16,7 +16,7 @@ private:
     WebServer *server;
 
     void startWifi();
-    void startFS();
+    bool startFS();
     void createFileHandlers(); // Dynamically create handlers for files
     void handleFileRequest(const String &filePath); // Handle specific file requests
     String getContentType(const String &uri); 

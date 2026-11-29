@@ -15,7 +15,7 @@ class Motor
 {
 protected:
     /* data */
-    std::vector<PinConfiguration> *pin_config;
+    std::vector<PinConfiguration> pin_config;
     MicroRosPublishers *publishers;
     MicroRosSubscribers *subscribers;
     MicroRosServices *services;
@@ -25,7 +25,7 @@ protected:
     void configurePins();
 
 public:
-    Motor(std::vector<PinConfiguration> *pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services); 
+    Motor(const std::vector<PinConfiguration> &pin_config, GeneralTopic *targetTopic, GeneralTopic *infoTopic, MicroRosPublishers *publishers, MicroRosSubscribers *subscribers, MicroRosServices *services);
     ~Motor();
 };
 

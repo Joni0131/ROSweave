@@ -1,10 +1,27 @@
+// Escape values that are interpolated into innerHTML. Component and pin names
+// are normalised, but configuration values can also come from a JSON file that
+// was uploaded to the device, so they must not be treated as trusted markup.
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[ch]));
+}
+
 class Component {
     constructor(type, name) {
-        this.type = type;
-        this.name = name || `${type}_${Math.floor(Math.random() * 1000)}`;
+        this.type = Component.normalizeName(type);
+        this.name = Component.normalizeName(name || `${type}_${Math.floor(Math.random() * 1000)}`);
         this.pins = [];
         this.config = {};
         this.config.topicUpdateInterval = 1000; // Default update interval in ms
+    }
+
+    static normalizeName(value) {
+        return String(value).trim().replace(/[^A-Za-z0-9_]/g, '_').slice(0, 64);
     }
     
     addPin(pinNumber, pinName, capability) {
@@ -15,7 +32,7 @@ class Component {
         }
         this.pins.push({
             number: pinNumber,
-            name: pinName,
+            name: Component.normalizeName(pinName || `GPIO${pinNumber}`),
             capability: capability
         });
         usePin(pinNumber, capability); // Pass capability to handle protocol-specific logic
@@ -46,18 +63,18 @@ class Component {
         return `
             <div class="config-field">
                 <label for="component-name">Component Name:</label>
-                <input type="text" id="component-name" value="${this.name}">
+                <input type="text" id="component-name" value="${escapeHtml(this.name)}">
             </div>
             <div class="config-field">
                 <label for="topic-update-interval">Topic Update Interval (ms):</label>
-                <input type="text" id="topic-update-interval" value="${this.config.topicUpdateInterval}">
+                <input type="text" id="topic-update-interval" value="${escapeHtml(this.config.topicUpdateInterval)}">
             </div>
         `;
     }
     
     // Update component from config form
     updateFromForm() {
-        this.name = document.getElementById('component-name').value;
+        this.name = Component.normalizeName(document.getElementById('component-name').value);
         this.config.topicUpdateInterval = parseInt(document.getElementById('topic-update-interval').value, 10) || 1000;
     }
     
@@ -93,6 +110,18 @@ class ServoComponent extends Component {
                 </select>
             </div>
             <div class="config-field">
+                <label for="servo-joint-name">Joint Name (sensor_msgs/JointState):</label>
+                <input type="text" id="servo-joint-name" value="${escapeHtml(this.config.jointName || '')}" placeholder="e.g. front_left_steer_joint">
+            </div>
+            <div class="config-field">
+                <label for="servo-frame-id">Frame ID:</label>
+                <input type="text" id="servo-frame-id" value="${escapeHtml(this.config.frameId || 'base_link')}">
+            </div>
+            <div class="config-field">
+                <label for="servo-max-speed">Max Speed (rad/s, SG90_360 only):</label>
+                <input type="text" id="servo-max-speed" value="${escapeHtml(this.config.maxSpeed ?? 1.0)}">
+            </div>
+            <div class="config-field">
                 <label>PWM Pin:</label>
                 ${this.renderPinSelector('pwm')}
             </div>
@@ -105,8 +134,8 @@ class ServoComponent extends Component {
         if (pin) {
             return `
                 <div>
-                    <span>${pin.name} (GPIO${pin.number})</span>
-                    <button class="remove-pin" data-pin-number="${pin.number}">Remove</button>
+                    <span>${escapeHtml(pin.name)} (GPIO${escapeHtml(pin.number)})</span>
+                    <button class="remove-pin" data-pin-number="${escapeHtml(pin.number)}">Remove</button>
                 </div>
             `;
         } else {
@@ -117,6 +146,17 @@ class ServoComponent extends Component {
     updateFromForm() {
         super.updateFromForm();
         this.config.type = document.getElementById('servo-type').value;
+
+        const jointName = Component.normalizeName(document.getElementById('servo-joint-name').value);
+        if (jointName) {
+            this.config.jointName = jointName;
+        } else {
+            delete this.config.jointName;
+        }
+
+        this.config.frameId = Component.normalizeName(document.getElementById('servo-frame-id').value || 'base_link');
+        const maxSpeed = parseFloat(document.getElementById('servo-max-speed').value);
+        this.config.maxSpeed = Number.isFinite(maxSpeed) && maxSpeed > 0 ? maxSpeed : 1.0;
     }
 
     isCapabilityValid(capability) {
@@ -330,16 +370,65 @@ class HC_SR04Component extends Component {
         super('HC_SR04', name);
     }
 
-        getConfigHtml() {
+    addPin(pinNumber, pinName, capability) {
+        if (this.pins.length >= 2) {
+            alert('HC-SR04 requires exactly one trigger pin and one echo pin.');
+            return;
+        }
+
+        // Preserve an explicit role when a saved configuration is loaded.
+        // Otherwise choose the role that is still missing instead of relying
+        // on the insertion index, so removing the trigger pin and adding a new
+        // one cannot produce two echo pins.
+        let role = (capability === 'trigger' || capability === 'echo') ? capability : null;
+        if (role && this.pins.some(p => p.capability === role)) {
+            role = null;
+        }
+        if (!role) {
+            const hasTrigger = this.pins.some(p => p.capability === 'trigger');
+            const hasEcho = this.pins.some(p => p.capability === 'echo');
+            if (!hasTrigger) {
+                role = 'trigger';
+            } else if (!hasEcho) {
+                role = 'echo';
+            } else {
+                alert('HC-SR04 already has a trigger and an echo pin.');
+                return;
+            }
+        }
+        super.addPin(pinNumber, pinName, role);
+    }
+
+    getConfigHtml() {
         return `
             ${super.getConfigHtml()}
             <div class="config-field">
-                <label> Trigger Pin:</label>
+                <label>Trigger Pin:</label>
                 ${this.renderPinSelector('trigger')}
             </div>
             <div class="config-field">
-                <label> Echo Pin:</label>
+                <label>Echo Pin:</label>
                 ${this.renderPinSelector('echo')}
+            </div>
+            <div class="config-field">
+                <label for="hc-sr04-frame-id">Frame ID:</label>
+                <input type="text" id="hc-sr04-frame-id" value="${escapeHtml(this.config.frameId || 'base_link')}">
+            </div>
+            <div class="config-field">
+                <label for="hc-sr04-min-range">Min Range (m):</label>
+                <input type="text" id="hc-sr04-min-range" value="${escapeHtml(this.config.minRange ?? 0.02)}">
+            </div>
+            <div class="config-field">
+                <label for="hc-sr04-max-range">Max Range (m):</label>
+                <input type="text" id="hc-sr04-max-range" value="${escapeHtml(this.config.maxRange ?? 4.0)}">
+            </div>
+            <div class="config-field">
+                <label for="hc-sr04-variance">Variance (m^2):</label>
+                <input type="text" id="hc-sr04-variance" value="${escapeHtml(this.config.variance ?? 0.01)}">
+            </div>
+            <div class="config-field">
+                <label for="hc-sr04-fov">Field of View (deg):</label>
+                <input type="text" id="hc-sr04-fov" value="${escapeHtml(this.config.fieldOfViewDeg ?? 30)}">
             </div>
         `;
     }
@@ -350,17 +439,33 @@ class HC_SR04Component extends Component {
         if (pin) {
             return `
                 <div>
-                    <span>${pin.name} (GPIO${pin.number})</span>
-                    <button class="remove-pin" data-pin-number="${pin.number}">Remove</button>
+                    <span>${escapeHtml(pin.name)} (GPIO${escapeHtml(pin.number)})</span>
+                    <button class="remove-pin" data-pin-number="${escapeHtml(pin.number)}">Remove</button>
                 </div>
             `;
         } else {
-            return '<div>No pin selected. Please select a pin from the PWM Pins list.</div>';
+            return '<div>No pin selected. Please select a GPIO pin.</div>';
         }
     }
 
+    updateFromForm() {
+        super.updateFromForm();
+        this.config.frameId = Component.normalizeName(document.getElementById('hc-sr04-frame-id').value || 'base_link');
+
+        const minRange = parseFloat(document.getElementById('hc-sr04-min-range').value);
+        const maxRange = parseFloat(document.getElementById('hc-sr04-max-range').value);
+        const variance = parseFloat(document.getElementById('hc-sr04-variance').value);
+        const fovDeg = parseFloat(document.getElementById('hc-sr04-fov').value);
+
+        this.config.minRange = Number.isFinite(minRange) && minRange > 0 ? minRange : 0.02;
+        this.config.maxRange = Number.isFinite(maxRange) && maxRange > this.config.minRange ? maxRange : 4.0;
+        this.config.variance = Number.isFinite(variance) && variance >= 0 ? variance : 0.01;
+        this.config.fieldOfViewDeg = Number.isFinite(fovDeg) && fovDeg > 0 ? fovDeg : 30;
+        this.config.fieldOfView = this.config.fieldOfViewDeg * Math.PI / 180;
+    }
+
     isCapabilityValid(capability) {
-        return capability === 'gpio';
+        return capability === 'trigger' || capability === 'echo';
     }
 }
     

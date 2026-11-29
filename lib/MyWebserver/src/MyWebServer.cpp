@@ -1,4 +1,5 @@
 #include "MyWebServer.h"
+#include <ArduinoJson.h>
 
 MyWebServer::MyWebServer()
 {
@@ -6,6 +7,7 @@ MyWebServer::MyWebServer()
     this->port = 80;              // Default port
     this->ssid = "MyESP32AP";     // Default SSID
     this->password = ""; // Default password
+    this->server = nullptr;
 }
 
 MyWebServer::~MyWebServer()
@@ -22,31 +24,33 @@ void MyWebServer::startWifi()
     Serial.println(WiFi.softAPIP());
 }
 
-void MyWebServer::startFS()
+bool MyWebServer::startFS()
 {
     if (!SPIFFS.begin())
     {
         Serial.println("Failed to start filesystem.");
+        return false;
     }
-    else
+
+    Serial.println("Filesystem started.");
+    if (!SPIFFS.exists("/index.html"))
     {
-        Serial.println("Filesystem started.");
-        // Check if the server folder exists
-        if (!SPIFFS.exists("/index.html"))
-        {
-            Serial.println("Server not found.");
-        }
-        else
-        {
-            Serial.println("Server found.");
-        }
+        Serial.println("Server not found. Upload the data/ filesystem image with 'pio run -t uploadfs'.");
+        return false;
     }
+
+    Serial.println("Server found.");
+    return true;
 }
 
 void MyWebServer::setup()
 {
     startWifi();
-    startFS();
+    if (!startFS())
+    {
+        Serial.println("Configuration UI unavailable because the filesystem is not usable.");
+        return;
+    }
 
     this->server = new WebServer(this->port);
 
@@ -146,14 +150,48 @@ void MyWebServer::handleSaveConfig()
     if (this->server->hasArg("plain"))
     {
         String body = this->server->arg("plain");
-        File configFile = SPIFFS.open("/config.json", "w");
+        if (body.length() > 16384)
+        {
+            this->server->send(413, "text/plain", "Configuration is too large");
+            return;
+        }
+
+        JsonDocument document;
+        DeserializationError error = deserializeJson(document, body);
+        if (error || !document["wifi"].is<JsonObject>() || !document["components"].is<JsonArray>())
+        {
+            this->server->send(400, "text/plain", "Invalid configuration JSON");
+            return;
+        }
+
+        File configFile = SPIFFS.open("/config.tmp", "w");
         if (!configFile)
         {
             this->server->send(500, "text/plain", "Failed to open config file for writing");
             return;
         }
-        configFile.print(body);
+        size_t bytesWritten = configFile.print(body);
         configFile.close();
+        if (bytesWritten != body.length())
+        {
+            SPIFFS.remove("/config.tmp");
+            this->server->send(500, "text/plain", "Failed to write complete configuration");
+            return;
+        }
+        SPIFFS.remove("/config.bak");
+        if (SPIFFS.exists("/config.json") && !SPIFFS.rename("/config.json", "/config.bak"))
+        {
+            SPIFFS.remove("/config.tmp");
+            this->server->send(500, "text/plain", "Failed to preserve current configuration");
+            return;
+        }
+        if (!SPIFFS.rename("/config.tmp", "/config.json"))
+        {
+            SPIFFS.rename("/config.bak", "/config.json");
+            this->server->send(500, "text/plain", "Failed to activate configuration");
+            return;
+        }
+        SPIFFS.remove("/config.bak");
         this->server->send(200, "application/json", "{\"status\":\"success\"}");
         Serial.println("Configuration saved successfully.");
     }
@@ -186,5 +224,8 @@ void MyWebServer::handleReadConfig()
 
 void MyWebServer::handle()
 {
-    this->server->handleClient();
+    if (this->server != nullptr)
+    {
+        this->server->handleClient();
+    }
 }

@@ -3,7 +3,10 @@
 
 #define MAX_PUBLISHER 7
 #define MAX_SUBSCRIBER 5
-#define MAX_SERVICES 2
+// Must not exceed RMW_UXRCE_MAX_SERVICES in the prebuilt libmicroros
+// (the micro_ros_platformio metas set it to 1). A larger value makes the
+// second rclc_service_init_default() fail and RCCHECK() enter error_loop().
+#define MAX_SERVICES 1
 #define SPINTIME_MS 100
 #define NODE_NAME "carcore"
 #define MODE_PIN 15

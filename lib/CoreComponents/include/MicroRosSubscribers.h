@@ -24,9 +24,9 @@ private:
     rcl_allocator_t *allocator;
     int spintime_ms;
 
-    void createSubscriber(rosidl_message_type_support_t type_support, char *topic_name);
+    bool createSubscriber(rosidl_message_type_support_t type_support, char *topic_name);
     void createExecutor();
-    void addSubscriberToExecutor(int id, GeneralTopic *topic, rclc_subscription_callback_with_context_t callback, rclc_executor_handle_invocation_t executerHandle, void *context);
+    bool addSubscriberToExecutor(int id, GeneralTopic *topic, rclc_subscription_callback_with_context_t callback, rclc_executor_handle_invocation_t executerHandle, void *context);
 
 public:
     MicroRosSubscribers(int max_subscribers, rcl_node_t *node, rclc_support_t *support, rcl_allocator_t *allocator, int spintime_ms); 
@@ -38,6 +38,11 @@ public:
     void spinSub();
 
     int getSubscriberCount();
+    bool canRegisterSubscriber() const { return this->current_subscriber < this->max_subscribers; }
+
+    /// Remove the most recently registered subscription. Used to roll back a
+    /// component whose second registration failed.
+    bool unregisterLastSubscriber();
 };
 
 #endif

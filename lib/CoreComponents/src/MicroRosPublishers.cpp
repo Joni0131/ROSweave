@@ -40,53 +40,107 @@ void MicroRosPublishers::createExecutor()
     Serial.println("[MicroRosPublishers] Executor initialized");
 }
 
-void MicroRosPublishers::createPublisher(rosidl_message_type_support_t type_support, char *topic_name)
+bool MicroRosPublishers::createPublisher(rosidl_message_type_support_t type_support, char *topic_name)
 {
     Serial.printf("[MicroRosPublishers] Creating publisher for topic: %s\n", topic_name);
     rcl_publisher_t publisher = rcl_get_zero_initialized_publisher();
-    rclc_publisher_init_default(&publisher, this->node, &type_support, topic_name);
+    rcl_ret_t rc = rclc_publisher_init_default(&publisher, this->node, &type_support, topic_name);
+    if (rc != RCL_RET_OK)
+    {
+        log_e("rclc_publisher_init_default(%s) failed: %d", topic_name, rc);
+        return false;
+    }
     this->publishers.push_back(publisher);
     Serial.println("[MicroRosPublishers] Publisher created and added to vector");
+    return true;
 }
 
-void MicroRosPublishers::createTimer(int time_out, std::function<void(rcl_timer_t *,int64_t)> timer_callback)
+bool MicroRosPublishers::createTimer(int time_out, std::function<void(rcl_timer_t *,int64_t)> timer_callback)
 {
     Serial.printf("[MicroRosPublishers] Creating timer with timeout: %d\n", time_out);
     rcl_timer_t timer = rcl_get_zero_initialized_timer();
-    RCCHECK(rclc_timer_init_default(&timer, this->support, time_out * 1000000ULL, MicroRosPublishers::timerCallbackWrapper));
-    Serial.println("[MicroRosPublishers] Timer initialized");
+    rcl_ret_t rc = rclc_timer_init_default(&timer, this->support, time_out * 1000000ULL, MicroRosPublishers::timerCallbackWrapper);
+    if (rc != RCL_RET_OK)
+    {
+        log_e("rclc_timer_init_default failed: %d", rc);
+        return false;
+    }
     this->timers.push_back(timer);
     rcl_timer_t* timer_ptr = &this->timers.back();
     timer_callbacks[timer_ptr] = timer_callback;
     Serial.println("[MicroRosPublishers] Timer callback stored in map");
     Serial.println("[MicroRosPublishers] Timer added to vector");
+    return true;
 }
 
 int MicroRosPublishers::registerPublisher(GeneralTopic *topic, std::function<void(rcl_timer_t *,int64_t)> timer_callback)
 {
     Serial.printf("[MicroRosPublishers] Registering publisher for topic: %s\n", topic->getName());
-    if (this->current_publishers < this->max_publishers)
-    {
-        createPublisher(topic->getMsgTypeSupport(), topic->getName());
-        createTimer(topic->getTimeout(), timer_callback);
-        addPublisherToExecutor(this->current_publishers);
-        topic->setID(this->current_publishers);
-        this->current_publishers++;
-        Serial.printf("[MicroRosPublishers] Publisher registered with ID: %d\n", this->current_publishers - 1);
-        return this->current_publishers - 1;
-    }
-    else
+    if (this->current_publishers >= this->max_publishers)
     {
         Serial.println("[MicroRosPublishers] Max publishers reached, cannot register more");
         return -1;
     }
+
+    if (!createPublisher(topic->getMsgTypeSupport(), topic->getName()))
+    {
+        return -1;
+    }
+    if (!createTimer(topic->getTimeout(), timer_callback))
+    {
+        RCSOFTCHECK(rcl_publisher_fini(&this->publishers.back(), this->node));
+        this->publishers.pop_back();
+        return -1;
+    }
+    if (!addPublisherToExecutor(this->current_publishers))
+    {
+        timer_callbacks.erase(&this->timers.back());
+        RCSOFTCHECK(rcl_timer_fini(&this->timers.back()));
+        this->timers.pop_back();
+        RCSOFTCHECK(rcl_publisher_fini(&this->publishers.back(), this->node));
+        this->publishers.pop_back();
+        return -1;
+    }
+
+    topic->setID(this->current_publishers);
+    this->current_publishers++;
+    Serial.printf("[MicroRosPublishers] Publisher registered with ID: %d\n", this->current_publishers - 1);
+    return this->current_publishers - 1;
 }
 
-void MicroRosPublishers::addPublisherToExecutor(int id)
+bool MicroRosPublishers::addPublisherToExecutor(int id)
 {
     Serial.printf("[MicroRosPublishers] Adding timer to executor, id: %d\n", id);
-    RCCHECK(rclc_executor_add_timer(&(this->executor_pub), &(this->timers[id])));
+    rcl_ret_t rc = rclc_executor_add_timer(&(this->executor_pub), &(this->timers[id]));
+    if (rc != RCL_RET_OK)
+    {
+        log_e("rclc_executor_add_timer failed: %d", rc);
+        return false;
+    }
     Serial.println("[MicroRosPublishers] Timer added to executor");
+    return true;
+}
+
+bool MicroRosPublishers::unregisterLastPublisher()
+{
+    if (this->current_publishers <= 0)
+    {
+        return false;
+    }
+
+    const int id = this->current_publishers - 1;
+    rcl_ret_t rc = rclc_executor_remove_timer(&(this->executor_pub), &(this->timers[id]));
+    if (rc != RCL_RET_OK)
+    {
+        log_w("rclc_executor_remove_timer failed: %d", rc);
+    }
+    timer_callbacks.erase(&this->timers[id]);
+    RCSOFTCHECK(rcl_timer_fini(&this->timers[id]));
+    RCSOFTCHECK(rcl_publisher_fini(&this->publishers[id], this->node));
+    this->timers.pop_back();
+    this->publishers.pop_back();
+    this->current_publishers--;
+    return true;
 }
 
 rcl_publisher_t *MicroRosPublishers::getPublisher(int id)

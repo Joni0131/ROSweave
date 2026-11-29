@@ -1,6 +1,11 @@
 // Main application logic
 let components = []; // Stores all added components
 let selectedComponent = null; // Currently selected component
+// Forward-compatible slot for a future device-definition upload (robot
+// geometry, sensor placement, and frame tree). The firmware ignores it today,
+// but preserving it here means saving the configuration from the UI will not
+// discard a definition that was uploaded separately.
+let deviceDefinition = null;
 
 // Initialize the application
 document.addEventListener('DOMContentLoaded', function() {
@@ -125,8 +130,8 @@ function updateUsedComponentsList() {
         }).join('');
         
         componentEl.innerHTML = `
-            <h3>${component.name} (${component.type})</h3>
-            <div>Pins: ${component.pins.map(p => p.name).join(', ') || 'None'}</div>
+            <h3>${escapeHtml(component.name)} (${escapeHtml(component.type)})</h3>
+            <div>Pins: ${component.pins.map(p => escapeHtml(p.name)).join(', ') || 'None'}</div>
             <div class="component-pin-indicators">${pinIndicators}</div>
             <div class="component-actions">
                 <button class="edit-component">Edit</button>
@@ -191,6 +196,9 @@ function generateConfig() {
         },
         components: components.map(component => component.toJSON())
     };
+    if (deviceDefinition) {
+        config.robot = deviceDefinition;
+    }
     
     const jsonOutput = document.getElementById('json-output');
     jsonOutput.textContent = JSON.stringify(config, null, 2);
@@ -207,6 +215,9 @@ function saveConfig() {
         },
         components: components.map(component => component.toJSON())
     };
+    if (deviceDefinition) {
+        config.robot = deviceDefinition;
+    }
 
     fetch('/api/save-config', {
         method: 'POST',
@@ -244,6 +255,8 @@ function readConfigFromDevice() {
                 document.getElementById('wifi-client-port').value = data.wifi.port || '';
             }
 
+            deviceDefinition = data.robot || null;
+
             // Populate components
             if (data.components) {
                 data.components.forEach(componentData => {
@@ -252,13 +265,16 @@ function readConfigFromDevice() {
                         componentData.pins.forEach(pin => component.addPin(pin.number, pin.name, pin.capability));
                     }
                     if (componentData.config) {
-                        component.config = { ...componentData.config };
+                        // Merge instead of replacing so constructor defaults
+                        // (servo type, update interval) survive older configs.
+                        component.config = { ...component.config, ...componentData.config };
                     }
                     components.push(component);
                 });
             }
 
             updateUsedComponentsList();
+            generateConfig();
             alert('Configuration loaded successfully!');
         })
         .catch(error => {
@@ -266,5 +282,4 @@ function readConfigFromDevice() {
             alert('Error loading configuration. Please try again.');
         });
     
-    generateConfig();
 }
