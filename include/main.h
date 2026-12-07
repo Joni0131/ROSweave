@@ -9,7 +9,9 @@
 #define MAX_SERVICES 1
 #define SPINTIME_MS 100
 #define NODE_NAME "carcore"
-#define MODE_PIN 15
+// Mode pin: GPIO5. Was GPIO15, but this board routes UART1 to GPIO15/16 and
+// the scanner UART would collide with the mode check at boot.
+#define MODE_PIN 5
 
 #include <Arduino.h>
 
