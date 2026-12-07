@@ -45,8 +45,7 @@
         "frameId": "laser_link",
         "bins": 360,
         "rangeMin": 0.05,
-        "rangeMax": 12.0,
-        "uart": 1
+        "rangeMax": 12.0
       }
     },
     {

@@ -592,7 +592,6 @@ class N10Component extends Component {
         this.config.bins = 360;
         this.config.rangeMin = 0.05;
         this.config.rangeMax = 12.0;
-        this.config.uart = 1;
     }
 
     // GPIO0 (BOOT), 19/20 (USB D-/D+), 43/44 (UART0 console) and the
@@ -668,13 +667,6 @@ class N10Component extends Component {
                 <input type="text" id="n10-range-max" value="${escapeHtml(this.config.rangeMax ?? 12.0)}">
             </div>
             <div class="config-field">
-                <label for="n10-uart">UART Instance:</label>
-                <select id="n10-uart">
-                    <option value="1" ${String(this.config.uart ?? 1) === '1' ? 'selected' : ''}>UART1 (e.g. GPIO17/18)</option>
-                    <option value="2" ${String(this.config.uart ?? 1) === '2' ? 'selected' : ''}>UART2</option>
-                </select>
-            </div>
-            <div class="config-field">
                 <label>TX Pin (ESP32 transmits to lidar RX):</label>
                 ${this.renderPinSelector('tx')}
             </div>
@@ -718,8 +710,9 @@ class N10Component extends Component {
         this.config.rangeMin = Number.isFinite(rangeMin) && rangeMin >= 0 ? rangeMin : 0.05;
         this.config.rangeMax = Number.isFinite(rangeMax) && rangeMax > this.config.rangeMin && rangeMax <= 30
             ? rangeMax : 12.0;
-
-        this.config.uart = document.getElementById('n10-uart').value === '2' ? 2 : 1;
+        // No UART instance field: the ESP32-S3 GPIO matrix routes the
+        // selected pins to whichever hardware UART is still free, so the
+        // firmware assigns it automatically (Serial1 first, then Serial2).
     }
 
     isCapabilityValid(capability) {

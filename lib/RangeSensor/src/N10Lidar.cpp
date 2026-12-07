@@ -183,12 +183,11 @@ N10Lidar::N10FactoryResult N10Lidar::createFromJsonN10(
     int bins = component["config"]["bins"] | 360;
     double rangeMin = component["config"]["rangeMin"] | 0.05;
     double rangeMax = component["config"]["rangeMax"] | 12.0;
-    int uartInstance = component["config"]["uart"] | 1;
 
-    Serial.printf("[createComponentN10] topic: %s, frame: %s, bins: %d, range: %.2f..%.2f m, uart: %d\n",
+    Serial.printf("[createComponentN10] topic: %s, frame: %s, bins: %d, range: %.2f..%.2f m\n",
                   topicName != nullptr ? topicName : "<missing>",
                   frameIdValue != nullptr ? frameIdValue : "<missing>",
-                  bins, rangeMin, rangeMax, uartInstance);
+                  bins, rangeMin, rangeMax);
 
     if (!topicName || topicName[0] == '\0' || updateInterval <= 0)
     {
@@ -203,11 +202,6 @@ N10Lidar::N10FactoryResult N10Lidar::createFromJsonN10(
     if (rangeMin < 0.0 || rangeMax <= rangeMin || rangeMax > 30.0)
     {
         Serial.println("[createComponentN10] Invalid range limits.");
-        return result;
-    }
-    if (uartInstance != 1 && uartInstance != 2)
-    {
-        Serial.println("[createComponentN10] uart must be 1 or 2.");
         return result;
     }
 
@@ -255,7 +249,29 @@ N10Lidar::N10FactoryResult N10Lidar::createFromJsonN10(
         return result;
     }
 
-    HardwareSerial *uart = (uartInstance == 1) ? &Serial1 : &Serial2;
+    // The selected pins are wired explicitly in uart->begin(), and the
+    // ESP32-S3 GPIO matrix routes any pin to any UART, so no UART instance
+    // needs to be configured. Pick a free hardware peripheral automatically:
+    // the first scanner gets Serial1, the second Serial2 (UART0 is the debug
+    // console and stays reserved for it).
+    static int s_nextUart = 1;
+    HardwareSerial *uart = nullptr;
+    if (s_nextUart == 1)
+    {
+        uart = &Serial1;
+        s_nextUart = 2;
+    }
+    else if (s_nextUart == 2)
+    {
+        uart = &Serial2;
+        s_nextUart = 3;
+    }
+    if (uart == nullptr)
+    {
+        Serial.println("[createComponentN10] No free hardware UART for a third scanner "
+                       "(UART0 is the console, UART1/UART2 are taken).");
+        return result;
+    }
 
     // Bin storage. These arrays become the message's ranges/intensities
     // sequences; the component frees them again.
