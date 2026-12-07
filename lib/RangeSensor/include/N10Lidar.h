@@ -21,8 +21,8 @@
 //
 // Scheduling: the UART is drained from the publisher timer callback, which
 // runs inside Configuration::spin(). The Arduino UART driver empties the
-// hardware FIFO into a large ring buffer in its ISR, so draining once per
-// spin tick (default 100 ms, ~1.6 kB at 230400 baud) never blocks the loop.
+// hardware FIFO into a 16 kB ring buffer in its ISR, so draining once per
+// spin tick (default 100 ms, ~3.4 kB at ~21 rev/s) never blocks the loop.
 class N10Lidar
 {
 private:

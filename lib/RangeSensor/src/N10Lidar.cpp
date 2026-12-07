@@ -22,11 +22,12 @@ namespace
     // hardware capture).
     constexpr uint32_t kN10Baud = 230400;
 
-    // Ring-buffer size for the UART. At 230400 baud the device sends ~16 kB/s
-    // (28 packets x 58 bytes per revolution, ~10 rev/s), so a 100 ms spin
-    // tick drains ~1.6 kB. 8 kB of ring buffer survives multi-second stalls
-    // of the Arduino loop task (e.g. Wi-Fi reconnects) without losing frames.
-    constexpr size_t kN10RxBufferSize = 8192;
+    // Ring-buffer size for the UART. The device pushes ~34 kB/s at ~21 rev/s
+    // (28 packets x 58 bytes), so a 100 ms spin tick drains ~3.4 kB. 16 kB of
+    // ring buffer survives multi-second stalls of the Arduino loop task
+    // (e.g. Wi-Fi reconnects) without losing frames; an 8 kB buffer lost
+    // ~40% of frames under load on real hardware.
+    constexpr size_t kN10RxBufferSize = 16384;
 
     // GPIOs that must not be used for the scanner UART:
     //   0      BOOT strap (pulled low at reset = download mode)
@@ -167,12 +168,15 @@ void N10Lidar::publishScan()
     msg->header.stamp.sec = (int32_t)(time_ns / 1000000000);
     msg->header.stamp.nanosec = (uint32_t)(time_ns % 1000000000);
     this->diag_publishes++;
-    if (rcl_publish(this->publishers->getPublisher(this->scanTopic->getID()), msg, NULL) != RCL_RET_OK)
+    rcl_ret_t rc = rcl_publish(this->publishers->getPublisher(this->scanTopic->getID()), msg, NULL);
+    if (rc != RCL_RET_OK)
     {
         this->diag_publish_errors++;
-        Serial.printf("[N10Lidar] rcl_publish failed on %s (rc=%d: %s)\n",
-                      this->scanTopic->getName(), rcl_get_error_state(), rcl_get_error_string().str);
-        rcl_reset_error();
+        // Print the real return code, not rcl_get_error_state(): the rmw
+        // layer does not always populate the rcl error string, which made
+        // earlier diagnostics print garbage.
+        Serial.printf("[N10Lidar] rcl_publish failed on %s (rc=%d)\n",
+                      this->scanTopic->getName(), (int)rc);
     }
 }
 
