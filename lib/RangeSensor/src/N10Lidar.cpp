@@ -273,6 +273,13 @@ void N10Lidar::scanCallback(rcl_timer_t *timer, int64_t last_call_time)
             Serial.printf("[N10Lidar] packets per scan: %.1f\n",
                           (double)this->diag_packets / (double)this->diag_publishes);
         }
+        // Loss mechanism triage: checksum failures mean frames arrived but
+        // were rejected (corruption or a gap straddling them); resync bytes
+        // are the garbage burned while hunting for the next magic.
+        Serial.printf("[N10Lidar] rejects: %u checksum-fail, %u resync bytes\n",
+                      (unsigned)this->decoder.stat_checksum_fail(),
+                      (unsigned)this->decoder.stat_resync_bytes());
+        this->decoder.resetStats(); // per-window counters, like the others
         this->diag_bytes = 0;
         this->diag_packets = 0;
         this->diag_publishes = 0;

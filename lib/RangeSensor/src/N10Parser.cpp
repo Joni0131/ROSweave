@@ -98,6 +98,8 @@ namespace n10
     void FrameDecoder::reset()
     {
         fill_ = 0;
+        checksum_fail_ = 0;
+        resync_bytes_ = 0;
     }
 
     size_t FrameDecoder::feed(const uint8_t *data, size_t len, Packet *out, size_t max_out)
@@ -128,6 +130,15 @@ namespace n10
             }
             else
             {
+                // The candidate window is not a valid frame. If its magic and
+                // length byte were right, only the checksum failed - that is
+                // corruption, not missing bytes. Discard one byte and retry
+                // with the next, counting both for link triage.
+                if (isFrameStart(buffer_))
+                {
+                    checksum_fail_++;
+                }
+                resync_bytes_++;
                 memmove(buffer_, buffer_ + 1, kPacketSize - 1);
                 fill_ = kPacketSize - 1;
             }

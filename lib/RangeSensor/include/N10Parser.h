@@ -69,9 +69,29 @@ namespace n10
         // packets written. Undecodable bytes are discarded while resynchronising.
         size_t feed(const uint8_t *data, size_t len, Packet *out, size_t max_out);
 
+        // Rejection accounting, for triage of a lossy link:
+        //  - checksum_fail: windows that had valid magic+length but a bad
+        //    byte sum. High values mean line corruption (baud/electrical);
+        //    low values with high resync_bytes mean bytes are missing.
+        //  - resync_bytes: bytes discarded one-by-one while hunting for the
+        //    next magic. Each lost FIFO byte corrupts one frame and creates
+        //    up to 57 resync discards.
+        uint32_t stat_checksum_fail() const { return checksum_fail_; }
+        uint32_t stat_resync_bytes() const { return resync_bytes_; }
+
+        // Zero the rejection counters without touching the partial-frame
+        // buffer (unlike reset(), which would drop a frame mid-receipt).
+        void resetStats()
+        {
+            checksum_fail_ = 0;
+            resync_bytes_ = 0;
+        }
+
     private:
         uint8_t buffer_[kPacketSize];
         size_t fill_ = 0;
+        uint32_t checksum_fail_ = 0;
+        uint32_t resync_bytes_ = 0;
     };
 
     // Maps decoded packets onto fixed angular bins and detects revolution

@@ -248,10 +248,19 @@ void test_decoder_rejects_bad_checksum(void)
     size_t got = decoder.feed(corrupt, kPacketSize, &out, 1);
     TEST_ASSERT_EQUAL_UINT(0, got);
 
+    // The corrupted window had valid magic+length but a bad byte sum: the
+    // rejection accounting must classify it as a checksum failure.
+    TEST_ASSERT_EQUAL_UINT(1, decoder.stat_checksum_fail());
+    TEST_ASSERT_TRUE(decoder.stat_resync_bytes() >= 1);
+
     // The good frame that follows must still decode.
     got = decoder.feed(good, kPacketSize, &out, 1);
     TEST_ASSERT_EQUAL_UINT(1, got);
     TEST_ASSERT_EQUAL_FLOAT(45.0f, out.start_angle_deg);
+
+    decoder.resetStats();
+    TEST_ASSERT_EQUAL_UINT(0, decoder.stat_checksum_fail());
+    TEST_ASSERT_EQUAL_UINT(0, decoder.stat_resync_bytes());
 }
 
 // Wrong magic or wrong length byte: the frame is rejected without hanging
