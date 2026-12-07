@@ -58,6 +58,16 @@ N10Lidar::N10Lidar(HardwareSerial *uart, int rxPin, int txPin, GeneralTopic *sca
     }
     uart->begin(kN10Baud, SERIAL_8N1, (int8_t)rxPin, (int8_t)txPin);
 
+    // Pin-state triage: the UART RX idles HIGH. If the level reads low
+    // right after begin(), something else is driving/loading the pin
+    // (pin conflict, board hardware, or a 5 V source clamped by the
+    // ESP32's ESD diodes) - exactly the failure mode where the lidar
+    // transmits but the ESP receives 0 bytes.
+    Serial.printf("[N10Lidar] pin levels after begin(): rx(GPIO%d)=%d tx(GPIO%d)=%d "
+                  "(rx should idle at 1)\n",
+                  rxPin, gpio_get_level((gpio_num_t)rxPin),
+                  txPin, gpio_get_level((gpio_num_t)txPin));
+
     this->initialized = this->initTopics() && this->registerCallbacks();
 }
 
