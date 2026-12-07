@@ -1,3 +1,5 @@
 .pio
 .vscode
 componentDocs
+__pycache__/
+*.pyc
