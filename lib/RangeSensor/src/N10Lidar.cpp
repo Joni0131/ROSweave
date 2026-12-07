@@ -1,0 +1,294 @@
+#include "N10Lidar.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <rosidl_runtime_c/string_functions.h>
+
+namespace
+{
+    // The N10 UART link is fixed at 230400 baud, 8 data bits, no parity,
+    // 1 stop bit (verified against the vendor driver and the 2026-12
+    // hardware capture).
+    constexpr uint32_t kN10Baud = 230400;
+
+    // Ring-buffer size for the UART. At 230400 baud the device sends ~16 kB/s
+    // (28 packets x 58 bytes per revolution, ~10 rev/s), so a 100 ms spin
+    // tick drains ~1.6 kB. 8 kB of ring buffer survives multi-second stalls
+    // of the Arduino loop task (e.g. Wi-Fi reconnects) without losing frames.
+    constexpr size_t kN10RxBufferSize = 8192;
+
+    // GPIOs that must not be used for the scanner UART:
+    //   0      BOOT strap (pulled low at reset = download mode)
+    //   19/20  USB D-/D+ on the ESP32-S3
+    //   43/44  UART0, the debug console (Serial monitor would collide)
+    //   45/46  VDD_SPI / LOG straps
+    bool isReservedPin(int pin)
+    {
+        return pin == 0 || pin == 19 || pin == 20 ||
+               pin == 43 || pin == 44 || pin == 45 || pin == 46;
+    }
+} // namespace
+
+N10Lidar::N10Lidar(HardwareSerial *uart, int rxPin, int txPin, GeneralTopic *scanTopic,
+                   MicroRosPublishers *publishers, float *range_bins, float *intensity_bins,
+                   const std::string &frameId, size_t bins, double rangeMin, double rangeMax)
+    : uart(uart), scanTopic(scanTopic), publishers(publishers), frame_id(frameId),
+      bins(bins), range_min(rangeMin), range_max(rangeMax),
+      range_bins(range_bins), intensity_bins(intensity_bins),
+      accumulator(bins, range_bins, intensity_bins)
+{
+    if (uart == nullptr || scanTopic == nullptr || publishers == nullptr ||
+        range_bins == nullptr || intensity_bins == nullptr)
+    {
+        Serial.println("[N10Lidar] Missing UART, topic, publishers or bin storage.");
+        return;
+    }
+
+    // The pins were validated by the factory; route them through the GPIO
+    // matrix on whichever hardware UART the configuration picked.
+    uart->begin(kN10Baud, SERIAL_8N1, (int8_t)rxPin, (int8_t)txPin);
+    uart->setRxBufferSize(kN10RxBufferSize);
+
+    this->initialized = this->initTopics() && this->registerCallbacks();
+}
+
+N10Lidar::~N10Lidar()
+{
+    free(this->range_bins);
+    free(this->intensity_bins);
+}
+
+bool N10Lidar::initTopics()
+{
+    sensor_msgs__msg__LaserScan *msg =
+        (sensor_msgs__msg__LaserScan *)this->scanTopic->getMsg();
+    if (msg == nullptr)
+    {
+        Serial.println("[N10Lidar] Failed to allocate message storage.");
+        return false;
+    }
+
+    // Full-circle scan: bin i covers [i * 2pi/bins, (i+1) * 2pi/bins) and the
+    // device's 0 deg lands on bin 0 (see N10Parser.h).
+    const float increment = (float)(2.0 * M_PI / (double)this->bins);
+    msg->angle_min = 0.0f;
+    msg->angle_increment = increment;
+    msg->angle_max = increment * (float)(this->bins - 1);
+    msg->time_increment = increment;
+    msg->scan_time = 0.0f; // updated once a full revolution has been timed
+    msg->range_min = (float)this->range_min;
+    msg->range_max = (float)this->range_max;
+
+    // The bin arrays double as the message sequences: publishing is
+    // zero-copy and the component (not the topic) owns the memory.
+    msg->ranges.data = this->range_bins;
+    msg->ranges.size = (int)this->bins;
+    msg->ranges.capacity = (int)this->bins;
+    msg->intensities.data = this->intensity_bins;
+    msg->intensities.size = (int)this->bins;
+    msg->intensities.capacity = (int)this->bins;
+
+    if (!rosidl_runtime_c__String__assign(&msg->header.frame_id, this->frame_id.c_str()))
+    {
+        Serial.println("[N10Lidar] Failed to assign frame_id.");
+        return false;
+    }
+
+    msg->header.stamp.sec = 0;
+    msg->header.stamp.nanosec = 0;
+    return true;
+}
+
+void N10Lidar::publishScan()
+{
+    int64_t time_ns = rmw_uros_epoch_nanos();
+    sensor_msgs__msg__LaserScan *msg =
+        (sensor_msgs__msg__LaserScan *)this->scanTopic->getMsg();
+    msg->header.stamp.sec = (int32_t)(time_ns / 1000000000);
+    msg->header.stamp.nanosec = (uint32_t)(time_ns % 1000000000);
+    RCSOFTCHECK(rcl_publish(this->publishers->getPublisher(this->scanTopic->getID()), msg, NULL));
+}
+
+void N10Lidar::drainUart()
+{
+    uint8_t buffer[256];
+
+    while (this->uart->available() > 0)
+    {
+        size_t want = (size_t)this->uart->available();
+        if (want > sizeof(buffer))
+        {
+            want = sizeof(buffer);
+        }
+        // HardwareSerial::read(buf, n) is non-blocking: it returns whatever
+        // is in the ring buffer, so the spin loop is never held up.
+        size_t got = this->uart->read(buffer, want);
+        if (got == 0)
+        {
+            break;
+        }
+
+        size_t decoded = this->decoder.feed(buffer, got, this->pending_packets, 8);
+        for (size_t i = 0; i < decoded; i++)
+        {
+            if (this->accumulator.willWrap(this->pending_packets[i]))
+            {
+                // The previous revolution is complete: publish it, then start
+                // a fresh set of bins for the wrapping packet's revolution.
+                this->publishScan();
+                this->accumulator.resetBins();
+            }
+            this->accumulator.addPacket(this->pending_packets[i]);
+        }
+    }
+}
+
+void N10Lidar::scanCallback(rcl_timer_t *timer, int64_t last_call_time)
+{
+    (void)timer;
+    (void)last_call_time;
+    this->drainUart();
+}
+
+bool N10Lidar::registerCallbacks()
+{
+    if (!this->publishers->canRegisterPublisher())
+    {
+        Serial.println("[N10Lidar] Not enough publisher capacity.");
+        return false;
+    }
+
+    Serial.println("[N10Lidar] Registering publisher callback");
+    return this->publishers->registerPublisher(
+               this->scanTopic,
+               [this](rcl_timer_t *timer, uint64_t currentTime)
+               { this->scanCallback(timer, (int64_t)currentTime); }) >= 0;
+}
+
+N10Lidar::N10FactoryResult N10Lidar::createFromJsonN10(
+    const char *name,
+    JsonObject &component,
+    MicroRosPublishers *publishers)
+{
+    N10FactoryResult result = {nullptr, nullptr};
+
+    Serial.printf("[createComponentN10] Called for name: %s\n", name);
+
+    // Extract the configuration. Every field is optional so a minimal config
+    // keeps working; defaults follow docs/README.md.
+    int updateInterval = component["config"]["topicUpdateInterval"] | 100;
+    const char *topicName = component["config"]["topic"] | "/scan";
+    const char *frameIdValue = component["config"]["frameId"] | "laser_link";
+    int bins = component["config"]["bins"] | 360;
+    double rangeMin = component["config"]["rangeMin"] | 0.05;
+    double rangeMax = component["config"]["rangeMax"] | 12.0;
+    int uartInstance = component["config"]["uart"] | 1;
+
+    Serial.printf("[createComponentN10] topic: %s, frame: %s, bins: %d, range: %.2f..%.2f m, uart: %d\n",
+                  topicName != nullptr ? topicName : "<missing>",
+                  frameIdValue != nullptr ? frameIdValue : "<missing>",
+                  bins, rangeMin, rangeMax, uartInstance);
+
+    if (!topicName || topicName[0] == '\0' || updateInterval <= 0)
+    {
+        Serial.println("[createComponentN10] Invalid topic or update interval.");
+        return result;
+    }
+    if (bins < 32 || bins > 720)
+    {
+        Serial.println("[createComponentN10] bins must be within 32..720.");
+        return result;
+    }
+    if (rangeMin < 0.0 || rangeMax <= rangeMin || rangeMax > 30.0)
+    {
+        Serial.println("[createComponentN10] Invalid range limits.");
+        return result;
+    }
+    if (uartInstance != 1 && uartInstance != 2)
+    {
+        Serial.println("[createComponentN10] uart must be 1 or 2.");
+        return result;
+    }
+
+    // Extract the pin configuration. Prefer explicit rx/tx roles; fall back
+    // to the historical order (tx first, rx second) for configs saved without
+    // capabilities.
+    JsonArray pinArray = component["pins"];
+    Serial.printf("[createComponentN10] pinArray size: %d\n", pinArray.size());
+    if (pinArray.size() != 2)
+    {
+        Serial.println("[createComponentN10] Exactly two pins are required.");
+        return result;
+    }
+
+    int txPin = -1;
+    int rxPin = -1;
+    for (int i = 0; i < pinArray.size(); i++)
+    {
+        const char *capability = pinArray[i]["capability"];
+        int number = pinArray[i]["number"] | -1;
+        if (capability != nullptr && strcmp(capability, "rx") == 0)
+        {
+            rxPin = number;
+        }
+        else if (capability != nullptr && strcmp(capability, "tx") == 0)
+        {
+            txPin = number;
+        }
+    }
+    if (txPin < 0 || rxPin < 0)
+    {
+        txPin = pinArray[0]["number"] | -1;
+        rxPin = pinArray[1]["number"] | -1;
+    }
+
+    if (rxPin < 0 || txPin < 0 || rxPin == txPin)
+    {
+        Serial.println("[createComponentN10] rx and tx must be two different valid pins.");
+        return result;
+    }
+    if (isReservedPin(rxPin) || isReservedPin(txPin) || rxPin > 48 || txPin > 48)
+    {
+        Serial.println("[createComponentN10] A scanner pin is reserved (0, 19, 20, 43-46). "
+                       "Use another GPIO pair.");
+        return result;
+    }
+
+    HardwareSerial *uart = (uartInstance == 1) ? &Serial1 : &Serial2;
+
+    // Bin storage. These arrays become the message's ranges/intensities
+    // sequences; the component frees them again.
+    float *range_bins = (float *)malloc((size_t)bins * sizeof(float));
+    float *intensity_bins = (float *)malloc((size_t)bins * sizeof(float));
+    if (range_bins == nullptr || intensity_bins == nullptr)
+    {
+        Serial.println("[createComponentN10] Out of memory for scan bins.");
+        free(range_bins);
+        free(intensity_bins);
+        return result;
+    }
+
+    std::string topic(topicName);
+    result.scanTopic = new GeneralTopic(
+        const_cast<char *>(topic.c_str()), topic.size() + 1,
+        sizeof(sensor_msgs__msg__LaserScan), updateInterval,
+        *rosidl_typesupport_c__get_message_type_support_handle__sensor_msgs__msg__LaserScan());
+
+    Serial.println("[createComponentN10] Creating N10Lidar instance...");
+    result.lidar = new N10Lidar(uart, rxPin, txPin, result.scanTopic, publishers,
+                                range_bins, intensity_bins,
+                                frameIdValue != nullptr ? frameIdValue : "laser_link",
+                                (size_t)bins, rangeMin, rangeMax);
+    if (!result.lidar->isInitialized())
+    {
+        delete result.lidar;
+        delete result.scanTopic;
+        result = {nullptr, nullptr};
+        return result;
+    }
+
+    Serial.printf("[createComponentN10] N10 '%s' initialized on %s.\n",
+                  name, topic.c_str());
+    return result;
+}

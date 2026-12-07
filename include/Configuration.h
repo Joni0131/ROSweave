@@ -9,6 +9,7 @@
 
 #include "ServoMotor.h"
 #include "HC-SR04.h"
+#include "N10Lidar.h"
 
 #include "GeneralRosDefinitions.h"
 #include "GeneralTopic.h"
@@ -51,6 +52,7 @@ private:
     bool createComponent(const char *type, const char *name, JsonObject &component);
     bool createComponentServo(const char *name, JsonObject &component);
     bool createComponentHC_SR04(const char *name, JsonObject &component);
+    bool createComponentN10(const char *name, JsonObject &component);
 
 public:
     Configuration(const char *node_name, int spintime_ms, int max_publishers, int max_services, int max_subscribers);

@@ -249,6 +249,10 @@ bool Configuration::createComponent(const char *type, const char *name, JsonObje
     {
         return createComponentHC_SR04(name, component);
     }
+    else if (strcmp(type, "N10") == 0)
+    {
+        return createComponentN10(name, component);
+    }
     else if (strcmp(type, "IMU") == 0)
     {
         return false; // createComponentIMU(name, component);
@@ -286,5 +290,19 @@ bool Configuration::createComponentHC_SR04(const char *name, JsonObject &compone
 
     this->addComponent(name, result.sensor);
     this->addTopic(result.infoTopic->getName(), result.infoTopic);
+    return true;
+}
+
+bool Configuration::createComponentN10(const char *name, JsonObject &component)
+{
+    N10Lidar::N10FactoryResult result = N10Lidar::createFromJsonN10(name, component, this->publishers);
+    if (result.lidar == nullptr || result.scanTopic == nullptr)
+    {
+        Serial.printf("[createComponentN10] Failed to create N10 '%s'.\n", name);
+        return false;
+    }
+
+    this->addComponent(name, result.lidar);
+    this->addTopic(result.scanTopic->getName(), result.scanTopic);
     return true;
 }
