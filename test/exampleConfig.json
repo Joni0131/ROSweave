@@ -1,25 +1,53 @@
 {
-    "wifi": {
-      "ssid": "hello",
-      "password": "tt",
-      "ip": "192.168.0.88",
-      "port": "8888"
-    },
-    "components": [
-      {
-        "type": "Servo",
-        "name": "Servo_54",
-        "pins": [
-          {
-            "number": 4,
-            "name": "GPIO4",
-            "capability": "pwm"
-          }
-        ],
-        "config": {
-          "topicUpdateInterval": 1000,
-          "type": "SG_180"
+  "wifi": {
+    "ssid": "hello",
+    "password": "tt",
+    "ip": "192.168.0.88",
+    "port": "9999"
+  },
+  "robot": "",
+  "components": [
+    {
+      "type": "Servo",
+      "name": "Servo_54",
+      "pins": [
+        {
+          "number": 4,
+          "name": "GPIO4",
+          "capability": "pwm"
         }
+      ],
+      "config": {
+        "topicUpdateInterval": 1000,
+        "type": "SG90_180",
+        "jointName": "Servo_54",
+        "frameId": "base_link"
       }
-    ]
-  }
+    },
+    {
+      "type": "N10",
+      "name": "N10_1",
+      "pins": [
+        {
+          "number": 17,
+          "name": "TXD1",
+          "capability": "tx"
+        },
+        {
+          "number": 18,
+          "name": "RXD1",
+          "capability": "rx"
+        }
+      ],
+      "config": {
+        "topicUpdateInterval": 100,
+        "topic": "/scan",
+        "frameId": "laser_link",
+        "bins": 360,
+        "rangeMin": 0.05,
+        "rangeMax": 12.0,
+        "uart": 1
+      }
+    }
+  ]
+}

@@ -63,8 +63,9 @@ Components use standard ROS 2 message types, so the topics can be consumed by Na
 | Servo `SG90_360` | subscribe | `<name>_target` | `std_msgs/msg/Float64` | target angular velocity in rad/s |
 | Servo | publish | `<name>_info` | `sensor_msgs/msg/JointState` | one joint; uses `config.jointName` and `config.frameId` |
 | HC-SR04 | publish | `<name>_info` | `sensor_msgs/msg/Range` | uses `config.frameId`, `minRange`, `maxRange`, `variance`, and `fieldOfView` |
+| N10 Lidar | publish | `/scan` (configurable) | `sensor_msgs/msg/LaserScan` | uses `config.topic`, `config.frameId`, `config.bins` (32-720), `rangeMin`, `rangeMax`; one scan per revolution |
 
-`<name>` is the component name from the web UI. The servo joint name defaults to the component name; set `jointName` to the matching URDF joint (for example `front_left_steer_joint`). `frameId` defaults to `base_link`.
+`<name>` is the component name from the web UI. The servo joint name defaults to the component name; set `jointName` to the matching URDF joint (for example `front_left_steer_joint`). `frameId` defaults to `base_link`. The N10 topic defaults to `/scan`; rename it per scanner (for example `/scan_rear`) in the web UI when running more than one.
 
 The HC-SR04 defaults are `minRange = 0.02 m`, `maxRange = 4.0 m`, `variance = 0.01 m^2`, and a 30 degree field of view. A missing echo publishes `maxRange`, which tells Nav2 "no obstacle" instead of "obstacle at zero".
 
@@ -99,4 +100,7 @@ Implement a new function that parses the config and generates a instance of the 
 # MicroRos Agent
 
 For the other side of the MicroRos architecture I prepared and adjusted a podman container so the messages and services from the extra packages of the platformio are taken and available in the ros2 environment.
+
+The firmware-side changes needed for interface/simulation compatibility are
+recorded in [`docs/README.md`](docs/README.md).
 
