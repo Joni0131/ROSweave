@@ -48,11 +48,20 @@ private:
 
     // Diagnostics: surfaced on the serial monitor every ~10 s so a dead
     // scanner (wiring, baud, agent) is distinguishable from a slow one.
+    // Byte/packet counters are PER WINDOW (reset after each print) so the
+    // rate is directly visible; identical consecutive windows mean the
+    // stream stalled.
     uint32_t diag_bytes = 0;
     uint32_t diag_packets = 0;
     uint32_t diag_publishes = 0;
     uint32_t diag_publish_errors = 0;
     uint32_t diag_ticks = 0;
+
+    // One-shot hex dump of the first bytes received: a valid stream starts
+    // with the 0xA5 0x5A magic, random-looking bytes mean baud/wiring noise.
+    bool diag_dump_done = false;
+    uint8_t diag_first[8];
+    size_t diag_first_len = 0;
 
     bool initialized = false;
 

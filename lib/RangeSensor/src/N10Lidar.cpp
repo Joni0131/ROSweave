@@ -145,6 +145,27 @@ void N10Lidar::drainUart()
         }
         this->diag_bytes += (uint32_t)got;
 
+        // Hex-dump the first bytes ever received once, for baud/wiring
+        // triage: valid N10 frames begin with A5 5A.
+        if (!this->diag_dump_done)
+        {
+            size_t take = got < (sizeof(this->diag_first) - this->diag_first_len)
+                                ? got
+                                : (sizeof(this->diag_first) - this->diag_first_len);
+            memcpy(this->diag_first + this->diag_first_len, buffer, take);
+            this->diag_first_len += take;
+            if (this->diag_first_len >= sizeof(this->diag_first))
+            {
+                this->diag_dump_done = true;
+                Serial.print("[N10Lidar] first bytes:");
+                for (size_t i = 0; i < sizeof(this->diag_first); i++)
+                {
+                    Serial.printf(" %02X", this->diag_first[i]);
+                }
+                Serial.println();
+            }
+        }
+
         size_t decoded = this->decoder.feed(buffer, got, this->pending_packets, 8);
         this->diag_packets += (uint32_t)decoded;
         for (size_t i = 0; i < decoded; i++)
@@ -174,9 +195,13 @@ void N10Lidar::scanCallback(rcl_timer_t *timer, int64_t last_call_time)
     if (++this->diag_ticks >= 100)
     {
         this->diag_ticks = 0;
-        Serial.printf("[N10Lidar] status: %u bytes, %u packets, %u scans published (%u errors)\n",
+        Serial.printf("[N10Lidar] status (last 10 s): %u bytes, %u packets, "
+                      "%u scans published (%u errors total)\n",
                       this->diag_bytes, this->diag_packets,
                       this->diag_publishes, this->diag_publish_errors);
+        this->diag_bytes = 0;
+        this->diag_packets = 0;
+        this->diag_publishes = 0;
     }
 }
 
