@@ -47,8 +47,16 @@ N10Lidar::N10Lidar(HardwareSerial *uart, int rxPin, int txPin, GeneralTopic *sca
 
     // The pins were validated by the factory; route them through the GPIO
     // matrix on whichever hardware UART the configuration picked.
+    // setRxBufferSize() must run BEFORE begin(): the Arduino core refuses to
+    // resize the ring buffer once the UART is running, and the 256-byte
+    // default overflows within ~1 ms at 230400 baud.
+    size_t rx_buf = uart->setRxBufferSize(kN10RxBufferSize);
+    if (rx_buf != kN10RxBufferSize)
+    {
+        Serial.printf("[N10Lidar] setRxBufferSize(%u) failed (got %u); scans will lose data.\n",
+                      (unsigned)kN10RxBufferSize, (unsigned)rx_buf);
+    }
     uart->begin(kN10Baud, SERIAL_8N1, (int8_t)rxPin, (int8_t)txPin);
-    uart->setRxBufferSize(kN10RxBufferSize);
 
     this->initialized = this->initTopics() && this->registerCallbacks();
 }
@@ -107,7 +115,14 @@ void N10Lidar::publishScan()
         (sensor_msgs__msg__LaserScan *)this->scanTopic->getMsg();
     msg->header.stamp.sec = (int32_t)(time_ns / 1000000000);
     msg->header.stamp.nanosec = (uint32_t)(time_ns % 1000000000);
-    RCSOFTCHECK(rcl_publish(this->publishers->getPublisher(this->scanTopic->getID()), msg, NULL));
+    this->diag_publishes++;
+    if (rcl_publish(this->publishers->getPublisher(this->scanTopic->getID()), msg, NULL) != RCL_RET_OK)
+    {
+        this->diag_publish_errors++;
+        Serial.printf("[N10Lidar] rcl_publish failed on %s (rc=%d: %s)\n",
+                      this->scanTopic->getName(), rcl_get_error_state(), rcl_get_error_string().str);
+        rcl_reset_error();
+    }
 }
 
 void N10Lidar::drainUart()
@@ -128,8 +143,10 @@ void N10Lidar::drainUart()
         {
             break;
         }
+        this->diag_bytes += (uint32_t)got;
 
         size_t decoded = this->decoder.feed(buffer, got, this->pending_packets, 8);
+        this->diag_packets += (uint32_t)decoded;
         for (size_t i = 0; i < decoded; i++)
         {
             if (this->accumulator.willWrap(this->pending_packets[i]))
@@ -149,6 +166,18 @@ void N10Lidar::scanCallback(rcl_timer_t *timer, int64_t last_call_time)
     (void)timer;
     (void)last_call_time;
     this->drainUart();
+
+    // One status line every ~10 s (100 ticks at the 100 ms default): bytes
+    // arriving, frames decoded, scans published. Zero bytes means wiring or
+    // baud is wrong; bytes but no packets means protocol/framing trouble;
+    // packets but no publishes means the wrap detection never fires.
+    if (++this->diag_ticks >= 100)
+    {
+        this->diag_ticks = 0;
+        Serial.printf("[N10Lidar] status: %u bytes, %u packets, %u scans published (%u errors)\n",
+                      this->diag_bytes, this->diag_packets,
+                      this->diag_publishes, this->diag_publish_errors);
+    }
 }
 
 bool N10Lidar::registerCallbacks()

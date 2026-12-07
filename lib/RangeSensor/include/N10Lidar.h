@@ -46,6 +46,14 @@ private:
     // stack) because the timer callback runs on the Arduino loop task.
     n10::Packet pending_packets[8];
 
+    // Diagnostics: surfaced on the serial monitor every ~10 s so a dead
+    // scanner (wiring, baud, agent) is distinguishable from a slow one.
+    uint32_t diag_bytes = 0;
+    uint32_t diag_packets = 0;
+    uint32_t diag_publishes = 0;
+    uint32_t diag_publish_errors = 0;
+    uint32_t diag_ticks = 0;
+
     bool initialized = false;
 
     bool initTopics();
