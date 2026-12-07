@@ -5,6 +5,16 @@
 #include <string.h>
 #include <rosidl_runtime_c/string_functions.h>
 
+// ---------------------------------------------------------------------------
+// Debug aid: set to 1, rebuild and flash to transmit ONE valid N10 frame on
+// TX at startup. Combine with a loopback jumper between the configured TX and
+// RX GPIOs (lidar unplugged) to prove the ESP32 RX path end-to-end: the
+// status window should then show ~58 bytes and >=1 packet per 10 s.
+// Set back to 0 for normal operation - with the lidar connected the frame
+// would be sent to its "function control" input.
+// ---------------------------------------------------------------------------
+#define N10_TX_SELFTEST 0
+
 namespace
 {
     // The N10 UART link is fixed at 230400 baud, 8 data bits, no parity,
@@ -67,6 +77,37 @@ N10Lidar::N10Lidar(HardwareSerial *uart, int rxPin, int txPin, GeneralTopic *sca
                   "(rx should idle at 1)\n",
                   rxPin, gpio_get_level((gpio_num_t)rxPin),
                   txPin, gpio_get_level((gpio_num_t)txPin));
+
+#if N10_TX_SELFTEST
+    {
+        // One valid 58-byte frame: start 0.00 deg, end 12.76 deg, 16 points
+        // at 1000 mm. Byte-sum checksum over bytes 0..56, like the device.
+        uint8_t frame[n10::kPacketSize];
+        memset(frame, 0, sizeof(frame));
+        frame[0] = 0xA5;
+        frame[1] = 0x5A;
+        frame[2] = (uint8_t)n10::kPacketSize;
+        frame[55] = 0x04; // end angle 1276 = 12.76 deg
+        frame[56] = 0xFC;
+        for (size_t k = 0; k < n10::kPointsPerPacket; k++)
+        {
+            frame[7 + k * 3] = 0x03; // 1000 mm, high byte
+            frame[8 + k * 3] = 0xE8; // 1000 mm, low byte
+            frame[9 + k * 3] = 0x64; // intensity
+        }
+        uint8_t sum = 0;
+        for (size_t i = 0; i < n10::kPacketSize - 1; i++)
+        {
+            sum = (uint8_t)(sum + frame[i]);
+        }
+        frame[n10::kPacketSize - 1] = sum;
+
+        uart->write(frame, sizeof(frame));
+        uart->flush();
+        Serial.println("[N10Lidar] TX self-test frame sent - jumper TX<->RX to "
+                       "verify the RX path, then set N10_TX_SELFTEST back to 0");
+    }
+#endif
 
     this->initialized = this->initTopics() && this->registerCallbacks();
 }
