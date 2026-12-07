@@ -48,6 +48,34 @@
         "rangeMax": 12.0,
         "uart": 1
       }
+    },
+    {
+      "type": "IMU",
+      "name": "IMU_1",
+      "pins": [
+        {
+          "number": 8,
+          "name": "SDA",
+          "capability": "sda"
+        },
+        {
+          "number": 9,
+          "name": "SCL",
+          "capability": "scl"
+        }
+      ],
+      "config": {
+        "topicUpdateInterval": 20,
+        "frameId": "imu_link",
+        "address": "0x68",
+        "gyroRangeDps": 250,
+        "accelRangeG": 2,
+        "publishMagnetometer": true,
+        "dlpfCfg": 2,
+        "gyroNoiseDpsSqrtHz": 0.01,
+        "accelNoiseUgSqrtHz": 300,
+        "magNoiseUtRms": 1.0
+      }
     }
   ]
 }

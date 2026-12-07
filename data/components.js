@@ -167,66 +167,176 @@ class ServoComponent extends Component {
 class IMUComponent extends Component {
     constructor(name) {
         super('IMU', name);
-        this.config.protocol = 'I2C';
+        // MPU-9250 / GY-9250 over I2C. The update interval drives both the
+        // Imu and the optional MagneticField publish timers; 20 ms (50 Hz)
+        // is a good default for sensor fusion over Wi-Fi.
+        this.config.topicUpdateInterval = 20;
+        this.config.frameId = 'imu_link';
         this.config.address = '0x68';
+        this.config.gyroRangeDps = 250;
+        this.config.accelRangeG = 2;
+        this.config.publishMagnetometer = true;
+        this.config.dlpfCfg = 2; // 92 Hz
+        // Datasheet white-noise densities used for the covariance model
+        // (PS-MPU-9250A-01). The magnetometer has no published density, so
+        // 1 uT RMS is a conservative placeholder.
+        this.config.gyroNoiseDpsSqrtHz = 0.01;
+        this.config.accelNoiseUgSqrtHz = 300;
+        this.config.magNoiseUtRms = 1.0;
     }
-    
+
+    // I2C pins come from the shared I2C list; assign roles so a saved
+    // configuration keeps SDA/SCL even if the order changes.
+    addPin(pinNumber, pinName, capability) {
+        if (this.pins.length >= 2) {
+            alert('The IMU requires exactly one SDA pin and one SCL pin.');
+            return;
+        }
+
+        let role = (capability === 'sda' || capability === 'scl') ? capability : null;
+        if (!role && typeof pinName === 'string') {
+            const upper = pinName.toUpperCase();
+            if (upper.includes('SDA')) {
+                role = 'sda';
+            } else if (upper.includes('SCL')) {
+                role = 'scl';
+            }
+        }
+        if (role && this.pins.some(p => p.capability === role)) {
+            role = null;
+        }
+        if (!role) {
+            const hasSda = this.pins.some(p => p.capability === 'sda');
+            const hasScl = this.pins.some(p => p.capability === 'scl');
+            if (!hasSda) {
+                role = 'sda';
+            } else if (!hasScl) {
+                role = 'scl';
+            } else {
+                alert('The IMU already has an SDA and an SCL pin.');
+                return;
+            }
+        }
+        super.addPin(pinNumber, pinName, role);
+    }
+
     getConfigHtml() {
         return `
             ${super.getConfigHtml()}
             <div class="config-field">
-                <label for="imu-protocol">Protocol:</label>
-                <select id="imu-protocol">
-                    <option value="I2C" ${this.config.protocol === 'I2C' ? 'selected' : ''}>I2C</option>
-                    <option value="SPI" ${this.config.protocol === 'SPI' ? 'selected' : ''}>SPI</option>
+                <label for="imu-address">I2C Address:</label>
+                <input type="text" id="imu-address" value="${escapeHtml(this.config.address)}" placeholder="0x68">
+            </div>
+            <div class="config-field">
+                <label for="imu-frame-id">Frame ID:</label>
+                <input type="text" id="imu-frame-id" value="${escapeHtml(this.config.frameId || 'imu_link')}">
+            </div>
+            <div class="config-field">
+                <label for="imu-gyro-range">Gyro Range (dps):</label>
+                <select id="imu-gyro-range">
+                    <option value="250" ${String(this.config.gyroRangeDps ?? 250) === '250' ? 'selected' : ''}>±250</option>
+                    <option value="500" ${String(this.config.gyroRangeDps ?? 250) === '500' ? 'selected' : ''}>±500</option>
+                    <option value="1000" ${String(this.config.gyroRangeDps ?? 250) === '1000' ? 'selected' : ''}>±1000</option>
+                    <option value="2000" ${String(this.config.gyroRangeDps ?? 250) === '2000' ? 'selected' : ''}>±2000</option>
                 </select>
             </div>
-            <div class="config-field" id="imu-address-field" style="${this.config.protocol === 'I2C' ? '' : 'display: none;'}">
-                <label for="imu-address">I2C Address:</label>
-                <input type="text" id="imu-address" value="${this.config.address}">
+            <div class="config-field">
+                <label for="imu-accel-range">Accelerometer Range (g):</label>
+                <select id="imu-accel-range">
+                    <option value="2" ${String(this.config.accelRangeG ?? 2) === '2' ? 'selected' : ''}>±2</option>
+                    <option value="4" ${String(this.config.accelRangeG ?? 2) === '4' ? 'selected' : ''}>±4</option>
+                    <option value="8" ${String(this.config.accelRangeG ?? 2) === '8' ? 'selected' : ''}>±8</option>
+                    <option value="16" ${String(this.config.accelRangeG ?? 2) === '16' ? 'selected' : ''}>±16</option>
+                </select>
             </div>
-            <div class="config-field" id="imu-i2c-pins" style="${this.config.protocol === 'I2C' ? '' : 'display: none;'}">
-                <label>I2C Pins:</label>
-                ${this.renderPinSelector('i2c')}
+            <div class="config-field">
+                <label for="imu-dlpf">DLPF Bandwidth:</label>
+                <select id="imu-dlpf">
+                    <option value="0" ${String(this.config.dlpfCfg ?? 2) === '0' ? 'selected' : ''}>250 Hz</option>
+                    <option value="1" ${String(this.config.dlpfCfg ?? 2) === '1' ? 'selected' : ''}>184 Hz</option>
+                    <option value="2" ${String(this.config.dlpfCfg ?? 2) === '2' ? 'selected' : ''}>92 Hz (default)</option>
+                    <option value="3" ${String(this.config.dlpfCfg ?? 2) === '3' ? 'selected' : ''}>41 Hz</option>
+                    <option value="4" ${String(this.config.dlpfCfg ?? 2) === '4' ? 'selected' : ''}>20 Hz</option>
+                    <option value="5" ${String(this.config.dlpfCfg ?? 2) === '5' ? 'selected' : ''}>10 Hz</option>
+                    <option value="6" ${String(this.config.dlpfCfg ?? 2) === '6' ? 'selected' : ''}>5 Hz</option>
+                </select>
             </div>
-            <div class="config-field" id="imu-spi-pins" style="${this.config.protocol === 'SPI' ? '' : 'display: none;'}">
-                <label>SPI Pins:</label>
-                ${this.renderPinSelector('spi')}
+            <div class="config-field">
+                <label>
+                    <input type="checkbox" id="imu-magnetometer" ${this.config.publishMagnetometer !== false ? 'checked' : ''}>
+                    Publish magnetometer (sensor_msgs/MagneticField on &lt;name&gt;_mag)
+                </label>
+            </div>
+            <div class="config-field">
+                <label for="imu-gyro-noise">Gyro Noise Density (deg/s/√Hz):</label>
+                <input type="text" id="imu-gyro-noise" value="${escapeHtml(this.config.gyroNoiseDpsSqrtHz ?? 0.01)}">
+            </div>
+            <div class="config-field">
+                <label for="imu-accel-noise">Accel Noise Density (µg/√Hz):</label>
+                <input type="text" id="imu-accel-noise" value="${escapeHtml(this.config.accelNoiseUgSqrtHz ?? 300)}">
+            </div>
+            <div class="config-field">
+                <label for="imu-mag-noise">Mag Noise (µT RMS):</label>
+                <input type="text" id="imu-mag-noise" value="${escapeHtml(this.config.magNoiseUtRms ?? 1.0)}">
+            </div>
+            <div class="config-field">
+                <label>SDA Pin:</label>
+                ${this.renderPinSelector('sda')}
+            </div>
+            <div class="config-field">
+                <label>SCL Pin:</label>
+                ${this.renderPinSelector('scl')}
             </div>
         `;
     }
-    
+
     renderPinSelector(capability) {
-        const pins = this.pins.filter(p => p.capability === capability);
-        
-        if (pins.length > 0) {
-            return pins.map(pin => `
+        const pin = this.pins.find(p => p.capability === capability);
+
+        if (pin) {
+            return `
                 <div>
-                    <span>${pin.name} (GPIO${pin.number})</span>
-                    <button class="remove-pin" data-pin-number="${pin.number}">Remove</button>
+                    <span>${escapeHtml(pin.name)} (GPIO${escapeHtml(pin.number)})</span>
+                    <button class="remove-pin" data-pin-number="${escapeHtml(pin.number)}">Remove</button>
                 </div>
-            `).join('');
+            `;
         } else {
-            return `<div>No pins selected. Please select pins from the ${capability.toUpperCase()} Pins list.</div>`;
-        }
-    }
-    
-    updateFromForm() {
-        super.updateFromForm();
-        this.config.protocol = document.getElementById('imu-protocol').value;
-        if (this.config.protocol === 'I2C') {
-            this.config.address = document.getElementById('imu-address').value;
+            return '<div>No pin selected. Please select a pin from the I2C Pins list.</div>';
         }
     }
 
+    updateFromForm() {
+        super.updateFromForm();
+
+        this.config.frameId = Component.normalizeName(document.getElementById('imu-frame-id').value || 'imu_link');
+
+        // Accept "0x68", "104" or leave the default; the firmware parses both.
+        const address = document.getElementById('imu-address').value.trim();
+        this.config.address = /^0[xX][0-9a-fA-F]{1,2}$|^[0-9]{1,3}$/.test(address) ? address : '0x68';
+
+        const gyroRange = parseInt(document.getElementById('imu-gyro-range').value, 10);
+        this.config.gyroRangeDps = [250, 500, 1000, 2000].includes(gyroRange) ? gyroRange : 250;
+
+        const accelRange = parseInt(document.getElementById('imu-accel-range').value, 10);
+        this.config.accelRangeG = [2, 4, 8, 16].includes(accelRange) ? accelRange : 2;
+
+        const dlpf = parseInt(document.getElementById('imu-dlpf').value, 10);
+        this.config.dlpfCfg = Number.isInteger(dlpf) && dlpf >= 0 && dlpf <= 6 ? dlpf : 2;
+
+        this.config.publishMagnetometer = document.getElementById('imu-magnetometer').checked;
+
+        const gyroNoise = parseFloat(document.getElementById('imu-gyro-noise').value);
+        this.config.gyroNoiseDpsSqrtHz = Number.isFinite(gyroNoise) && gyroNoise > 0 ? gyroNoise : 0.01;
+
+        const accelNoise = parseFloat(document.getElementById('imu-accel-noise').value);
+        this.config.accelNoiseUgSqrtHz = Number.isFinite(accelNoise) && accelNoise > 0 ? accelNoise : 300;
+
+        const magNoise = parseFloat(document.getElementById('imu-mag-noise').value);
+        this.config.magNoiseUtRms = Number.isFinite(magNoise) && magNoise > 0 ? magNoise : 1.0;
+    }
+
     isCapabilityValid(capability) {
-        // Validate based on the selected protocol
-        if (this.config.protocol === 'I2C') {
-            return capability === 'i2c';
-        } else if (this.config.protocol === 'SPI') {
-            return capability === 'spi';
-        }
-        return false;
+        return capability === 'i2c' || capability === 'sda' || capability === 'scl';
     }
 }
 

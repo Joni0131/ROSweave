@@ -255,7 +255,7 @@ bool Configuration::createComponent(const char *type, const char *name, JsonObje
     }
     else if (strcmp(type, "IMU") == 0)
     {
-        return false; // createComponentIMU(name, component);
+        return createComponentIMU(name, component);
     }
     else
     {
@@ -304,5 +304,23 @@ bool Configuration::createComponentN10(const char *name, JsonObject &component)
 
     this->addComponent(name, result.lidar);
     this->addTopic(result.scanTopic->getName(), result.scanTopic);
+    return true;
+}
+
+bool Configuration::createComponentIMU(const char *name, JsonObject &component)
+{
+    MPU9250::MPU9250FactoryResult result = MPU9250::createFromJsonIMU(name, component, this->publishers);
+    if (result.imu == nullptr || result.imuTopic == nullptr)
+    {
+        Serial.printf("[createComponentIMU] Failed to create IMU '%s'.\n", name);
+        return false;
+    }
+
+    this->addComponent(name, result.imu);
+    this->addTopic(result.imuTopic->getName(), result.imuTopic);
+    if (result.magTopic != nullptr)
+    {
+        this->addTopic(result.magTopic->getName(), result.magTopic);
+    }
     return true;
 }

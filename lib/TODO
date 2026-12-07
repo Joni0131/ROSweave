@@ -18,7 +18,7 @@
   - [ ] VL53L/1XV2
 - [ ] IMU
   - [ ] GY-BNO055
-  - [ ] GY-9250 / MPU9250
+  - [x] GY-9250 / MPU9250
   - [ ] ITG/MPU6050
 - [ ] Ultrasonic
   - [ ] HC-SR04

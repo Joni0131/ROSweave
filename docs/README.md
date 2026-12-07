@@ -26,10 +26,12 @@ steppers.
   ROS 2 driver remains the fallback and early bring-up path.
 - **Power/data:** tethered cable; battery management deferred. The N10 needs
   5 V / 1 W, which is a separate rail concern from the ESP32 USB supply.
-- **Not yet present:** IMU, GPS, encoders. They stay in the capability design
-  for later.
+- **Not yet present:** GPS, encoders. The IMU (MPU-9250 / GY-9250 over I2C)
+  is implemented; see the IMU note under "Firmware core" below.
 - **Entity budget:** the baseline (2 servos + N10) uses 3 publishers + 2
-  subscribers, well within `MAX_PUBLISHER 7` / `MAX_SUBSCRIBER 5`.
+  subscribers, well within `MAX_PUBLISHER 7` / `MAX_SUBSCRIBER 5`. The IMU
+  adds one publisher (`<name>_info`, `sensor_msgs/Imu`) plus one more when
+  the magnetometer is enabled (`<name>_mag`, `sensor_msgs/MagneticField`).
 
 ## 1. Config schema
 
@@ -133,7 +135,16 @@ and a firmware consumer. Default missing fields so old configs keep working.
   - one `sensor_msgs/JointState` for all joints instead of one per servo;
   - optionally one aggregated range/scan message instead of one `Range`
     publisher per sonar.
-- IMU: `sensor_msgs/Imu` with real covariances.
+- IMU: `sensor_msgs/Imu` with real covariances. DONE: the MPU-9250 / GY-9250
+  component (`lib/IMU`) publishes `sensor_msgs/Imu` on `<name>_info` with
+  diagonal covariances from the PS-MPU-9250A-01 noise densities (gyro
+  0.01 deg/s/√Hz, accel 300 µg/√Hz) times the DLPF bandwidth, and
+  `sensor_msgs/MagneticField` on `<name>_mag` when the AK8963 is enabled
+  (read through the MPU's internal I2C master, ASA sensitivity bytes from
+  fuse ROM applied). I2C only (the SPI path is not implemented); the web UI
+  no longer offers an SPI toggle. `orientation_covariance[0] = -1` marks
+  the orientation as unestimated. Scaling math is unit-tested on the host
+  (`test/test_mpu9250_scaling`).
 - GPS: `sensor_msgs/NavSatFix` with a valid timestamp.
 - Motor drivers with encoders: publish `JointState`/`Odometry`; without
   encoders, document open-loop behaviour.
@@ -204,3 +215,10 @@ and a firmware consumer. Default missing fields so old configs keep working.
 - The `N10_V1.0` host driver branch must still be verified to build on Jazzy
   for the fallback path.
 - N10 `txPin`/`rxPin` and 3.3 V vs 5 V logic level are not confirmed yet.
+- The MPU-9250 component is new firmware work: the scaling math is
+  unit-tested on the host (`test/test_mpu9250_scaling`), but the I2C master
+  magnetometer path (ASA fuse read, burst read of `EXT_SENS_DATA`) still
+  needs a `ros2 topic echo /IMU_1_info /IMU_1_mag` smoke test on real
+  hardware. AK8963 axis order is taken from the datasheet (X/Y/Z as
+  mounted); if a particular GY-9250 board swaps axes, the fix belongs in
+  `MPU9250::magCallback`.

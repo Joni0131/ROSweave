@@ -42,11 +42,6 @@ function setupEventListeners() {
             const sensorType = e.target.value;
             document.getElementById('sensor-analog-pins').style.display = sensorType === 'Analog' ? 'block' : 'none';
             document.getElementById('sensor-digital-pins').style.display = sensorType === 'Digital' ? 'block' : 'none';
-        } else if (selectedComponent && e.target.id === 'imu-protocol') {
-            const protocol = e.target.value;
-            document.getElementById('imu-address-field').style.display = protocol === 'I2C' ? 'block' : 'none';
-            document.getElementById('imu-i2c-pins').style.display = protocol === 'I2C' ? 'block' : 'none';
-            document.getElementById('imu-spi-pins').style.display = protocol === 'SPI' ? 'block' : 'none';
         }
         
         if (selectedComponent) {

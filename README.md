@@ -64,10 +64,14 @@ Components use standard ROS 2 message types, so the topics can be consumed by Na
 | Servo | publish | `<name>_info` | `sensor_msgs/msg/JointState` | one joint; uses `config.jointName` and `config.frameId` |
 | HC-SR04 | publish | `<name>_info` | `sensor_msgs/msg/Range` | uses `config.frameId`, `minRange`, `maxRange`, `variance`, and `fieldOfView` |
 | N10 Lidar | publish | `/scan` (configurable) | `sensor_msgs/msg/LaserScan` | uses `config.topic`, `config.frameId`, `config.bins` (32-720), `rangeMin`, `rangeMax`; one scan per revolution |
+| IMU (MPU9250/GY-9250) | publish | `<name>_info` | `sensor_msgs/msg/Imu` | gyro in rad/s, accelerometer in m/s^2; covariances from `gyroNoiseDpsSqrtHz`/`accelNoiseUgSqrtHz` and the DLPF bandwidth; no orientation estimate (`orientation_covariance[0] = -1`) |
+| IMU (MPU9250/GY-9250) | publish | `<name>_mag` | `sensor_msgs/msg/MagneticField` | magnetometer in tesla; enabled with `publishMagnetometer` (default true) |
 
 `<name>` is the component name from the web UI. The servo joint name defaults to the component name; set `jointName` to the matching URDF joint (for example `front_left_steer_joint`). `frameId` defaults to `base_link`. The N10 topic defaults to `/scan`; rename it per scanner (for example `/scan_rear`) in the web UI when running more than one.
 
 The HC-SR04 defaults are `minRange = 0.02 m`, `maxRange = 4.0 m`, `variance = 0.01 m^2`, and a 30 degree field of view. A missing echo publishes `maxRange`, which tells Nav2 "no obstacle" instead of "obstacle at zero".
+
+The IMU is an MPU-9250 / GY-9250 over I2C (SDA/SCL pins from the I2C list, address `0x68` or `0x69`, 400 kHz). It publishes `sensor_msgs/Imu` on `<name>_info` and, unless `publishMagnetometer` is false, `sensor_msgs/MagneticField` on `<name>_mag`. The AK8963 magnetometer is read through the MPU's internal I2C master; the factory sensitivity (ASA) bytes are applied to the field values. `frameId` defaults to `imu_link`. The covariances are diagonal and derived from the datasheet noise densities (`gyroNoiseDpsSqrtHz = 0.01 deg/s/√Hz`, `accelNoiseUgSqrtHz = 300 µg/√Hz`) times the selected DLPF bandwidth; `orientation_covariance[0] = -1` marks the (unestimated) orientation as invalid, so consumers should run their own filter on the gyro/accel/mag data.
 
 #### Device definition (planned)
 
