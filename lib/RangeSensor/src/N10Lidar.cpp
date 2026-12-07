@@ -225,6 +225,17 @@ void N10Lidar::drainUart()
         this->diag_packets += (uint32_t)decoded;
         for (size_t i = 0; i < decoded; i++)
         {
+            // Boot triage: the first packets reveal the device's angle step
+            // and packets-per-revolution, which aggregate counters cannot.
+            if (this->diag_boot_logged < 40)
+            {
+                this->diag_boot_logged++;
+                const n10::Packet &pkt = this->pending_packets[i];
+                Serial.printf("[N10Lidar] boot pkt %u: start=%.2f end=%.2f points=%u\n",
+                              (unsigned)this->diag_boot_logged,
+                              pkt.start_angle_deg, pkt.end_angle_deg,
+                              (unsigned)pkt.point_count);
+            }
             if (this->accumulator.willWrap(this->pending_packets[i]))
             {
                 // The previous revolution is complete: publish it, then start
@@ -254,6 +265,14 @@ void N10Lidar::scanCallback(rcl_timer_t *timer, int64_t last_call_time)
                       "%u scans published (%u errors total)\n",
                       this->diag_bytes, this->diag_packets,
                       this->diag_publishes, this->diag_publish_errors);
+        if (this->diag_publishes > 0)
+        {
+            // Packets per published scan: the device sends ~28 packets per
+            // revolution, so a value far below that means frame loss, and a
+            // value above it means spurious wraps.
+            Serial.printf("[N10Lidar] packets per scan: %.1f\n",
+                          (double)this->diag_packets / (double)this->diag_publishes);
+        }
         this->diag_bytes = 0;
         this->diag_packets = 0;
         this->diag_publishes = 0;

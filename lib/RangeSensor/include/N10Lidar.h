@@ -63,6 +63,11 @@ private:
     uint8_t diag_first[8];
     size_t diag_first_len = 0;
 
+    // Boot triage: dump the first decoded packets (start/end angle, point
+    // count) to reveal the device's real angle structure - step size and
+    // packets-per-revolution - instead of guessing from aggregate counters.
+    uint32_t diag_boot_logged = 0;
+
     bool initialized = false;
 
     bool initTopics();
