@@ -270,23 +270,68 @@ N10Lidar::N10FactoryResult N10Lidar::createFromJsonN10(
         return result;
     }
 
+    // Resolve the TX/RX roles. Explicit rx/tx capabilities win; otherwise
+    // infer from the pin name (TXD*/RXD*); only if that fails, fall back to
+    // the array order (tx first). Order-only resolution is dangerous: a
+    // config saved with RXD1 listed first would silently swap the roles.
     int txPin = -1;
     int rxPin = -1;
     for (int i = 0; i < pinArray.size(); i++)
     {
         const char *capability = pinArray[i]["capability"];
+        const char *pinName = pinArray[i]["name"];
         int number = pinArray[i]["number"] | -1;
-        if (capability != nullptr && strcmp(capability, "rx") == 0)
+
+        int role = 0; // 1 = tx, 2 = rx
+        if (capability != nullptr)
         {
-            rxPin = number;
+            if (strcmp(capability, "rx") == 0)
+            {
+                role = 2;
+            }
+            else if (strcmp(capability, "tx") == 0)
+            {
+                role = 1;
+            }
         }
-        else if (capability != nullptr && strcmp(capability, "tx") == 0)
+        if (role == 0 && pinName != nullptr)
+        {
+            // Case-insensitive scan for TX/RX in names like TXD1, RXD0.
+            bool hasTx = false, hasRx = false;
+            for (const char *p = pinName; *p != '\0'; p++)
+            {
+                char c = *p | 0x20;
+                if (c == 't' && p[1] != '\0' && ((p[1] | 0x20) == 'x'))
+                {
+                    hasTx = true;
+                }
+                if (c == 'r' && p[1] != '\0' && ((p[1] | 0x20) == 'x'))
+                {
+                    hasRx = true;
+                }
+            }
+            if (hasTx && !hasRx)
+            {
+                role = 1;
+            }
+            else if (hasRx && !hasTx)
+            {
+                role = 2;
+            }
+        }
+
+        if (role == 1 && txPin < 0)
         {
             txPin = number;
+        }
+        else if (role == 2 && rxPin < 0)
+        {
+            rxPin = number;
         }
     }
     if (txPin < 0 || rxPin < 0)
     {
+        // Last resort: array order (tx first, rx second).
         txPin = pinArray[0]["number"] | -1;
         rxPin = pinArray[1]["number"] | -1;
     }
@@ -326,6 +371,9 @@ N10Lidar::N10FactoryResult N10Lidar::createFromJsonN10(
                        "(UART0 is the console, UART1/UART2 are taken).");
         return result;
     }
+    Serial.printf("[createComponentN10] wiring: lidar TX -> ESP32 GPIO%d (rx) on %s, "
+                  "ESP32 GPIO%d (tx) -> lidar RX\n",
+                  rxPin, uart == &Serial1 ? "Serial1" : "Serial2", txPin);
 
     // Bin storage. These arrays become the message's ranges/intensities
     // sequences; the component frees them again.
