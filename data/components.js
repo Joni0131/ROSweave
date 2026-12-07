@@ -468,6 +468,154 @@ class HC_SR04Component extends Component {
         return capability === 'trigger' || capability === 'echo';
     }
 }
+
+class N10Component extends Component {
+    constructor(name) {
+        super('N10', name);
+        // The N10 publishes one LaserScan per revolution on a configurable
+        // topic (default /scan) so several scanners can coexist. The drain
+        // interval must stay short: at 230400 baud the device pushes ~16 kB/s
+        // and the UART ring buffer only survives ~0.5 s of spin-loop stalls.
+        this.config.topic = '/scan';
+        this.config.topicUpdateInterval = 100;
+        this.config.frameId = 'laser_link';
+        this.config.bins = 360;
+        this.config.rangeMin = 0.05;
+        this.config.rangeMax = 12.0;
+        this.config.uart = 1;
+    }
+
+    // GPIO0 (BOOT), 19/20 (USB D-/D+), 43/44 (UART0 console) and the
+    // 45/46 strapping pins are unusable for a scanner UART; the firmware
+    // rejects them too. Block them here so the mistake surfaces in the UI.
+    static isReservedPin(pinNumber) {
+        return [0, 19, 20, 43, 44, 45, 46].includes(Number(pinNumber));
+    }
+
+    addPin(pinNumber, pinName, capability) {
+        if (this.pins.length >= 2) {
+            alert('N10 requires exactly one RX pin and one TX pin.');
+            return;
+        }
+
+        if (N10Component.isReservedPin(pinNumber)) {
+            alert(`GPIO${pinNumber} cannot be used for the N10 (BOOT, USB or console pin).`);
+            return;
+        }
+
+        // Preserve an explicit role when a saved configuration is loaded.
+        // Otherwise infer it from the pin name (TXD1/RXD1) and finally fall
+        // back to the role that is still missing (tx first, matching the
+        // firmware's order-based fallback).
+        let role = (capability === 'tx' || capability === 'rx') ? capability : null;
+        if (!role && typeof pinName === 'string') {
+            const upper = pinName.toUpperCase();
+            if (upper.includes('TX')) {
+                role = 'tx';
+            } else if (upper.includes('RX')) {
+                role = 'rx';
+            }
+        }
+        if (role && this.pins.some(p => p.capability === role)) {
+            role = null;
+        }
+        if (!role) {
+            const hasTx = this.pins.some(p => p.capability === 'tx');
+            const hasRx = this.pins.some(p => p.capability === 'rx');
+            if (!hasTx) {
+                role = 'tx';
+            } else if (!hasRx) {
+                role = 'rx';
+            } else {
+                alert('N10 already has a tx and an rx pin.');
+                return;
+            }
+        }
+        super.addPin(pinNumber, pinName, role);
+    }
+
+    getConfigHtml() {
+        return `
+            ${super.getConfigHtml()}
+            <div class="config-field">
+                <label for="n10-topic">Topic:</label>
+                <input type="text" id="n10-topic" value="${escapeHtml(this.config.topic || '/scan')}" placeholder="/scan">
+            </div>
+            <div class="config-field">
+                <label for="n10-frame-id">Frame ID:</label>
+                <input type="text" id="n10-frame-id" value="${escapeHtml(this.config.frameId || 'laser_link')}">
+            </div>
+            <div class="config-field">
+                <label for="n10-bins">Scan Bins (32-720):</label>
+                <input type="text" id="n10-bins" value="${escapeHtml(this.config.bins ?? 360)}">
+            </div>
+            <div class="config-field">
+                <label for="n10-range-min">Min Range (m):</label>
+                <input type="text" id="n10-range-min" value="${escapeHtml(this.config.rangeMin ?? 0.05)}">
+            </div>
+            <div class="config-field">
+                <label for="n10-range-max">Max Range (m):</label>
+                <input type="text" id="n10-range-max" value="${escapeHtml(this.config.rangeMax ?? 12.0)}">
+            </div>
+            <div class="config-field">
+                <label for="n10-uart">UART Instance:</label>
+                <select id="n10-uart">
+                    <option value="1" ${String(this.config.uart ?? 1) === '1' ? 'selected' : ''}>UART1 (e.g. GPIO17/18)</option>
+                    <option value="2" ${String(this.config.uart ?? 1) === '2' ? 'selected' : ''}>UART2</option>
+                </select>
+            </div>
+            <div class="config-field">
+                <label>TX Pin (ESP32 transmits to lidar RX):</label>
+                ${this.renderPinSelector('tx')}
+            </div>
+            <div class="config-field">
+                <label>RX Pin (ESP32 receives from lidar TX):</label>
+                ${this.renderPinSelector('rx')}
+            </div>
+        `;
+    }
+
+    renderPinSelector(capability) {
+        const pin = this.pins.find(p => p.capability === capability);
+
+        if (pin) {
+            return `
+                <div>
+                    <span>${escapeHtml(pin.name)} (GPIO${escapeHtml(pin.number)})</span>
+                    <button class="remove-pin" data-pin-number="${escapeHtml(pin.number)}">Remove</button>
+                </div>
+            `;
+        } else {
+            return '<div>No pin selected. Please select a pin from the UART Pins list.</div>';
+        }
+    }
+
+    updateFromForm() {
+        super.updateFromForm();
+
+        // Topic names allow letters, digits, underscores and slashes; anything
+        // else falls back to the default so a typo cannot break ROS.
+        const topic = document.getElementById('n10-topic').value.trim();
+        this.config.topic = /^\/?[A-Za-z0-9_]+(?:\/[A-Za-z0-9_]+)*$/.test(topic) ? topic : '/scan';
+
+        this.config.frameId = Component.normalizeName(document.getElementById('n10-frame-id').value || 'laser_link');
+
+        const bins = parseInt(document.getElementById('n10-bins').value, 10);
+        this.config.bins = Number.isFinite(bins) && bins >= 32 && bins <= 720 ? bins : 360;
+
+        const rangeMin = parseFloat(document.getElementById('n10-range-min').value);
+        const rangeMax = parseFloat(document.getElementById('n10-range-max').value);
+        this.config.rangeMin = Number.isFinite(rangeMin) && rangeMin >= 0 ? rangeMin : 0.05;
+        this.config.rangeMax = Number.isFinite(rangeMax) && rangeMax > this.config.rangeMin && rangeMax <= 30
+            ? rangeMax : 12.0;
+
+        this.config.uart = document.getElementById('n10-uart').value === '2' ? 2 : 1;
+    }
+
+    isCapabilityValid(capability) {
+        return capability === 'uart' || capability === 'tx' || capability === 'rx';
+    }
+}
     
 
 /* @tweakable the component factory settings */
@@ -486,6 +634,8 @@ const componentFactory = {
                 return new SensorComponent(name);
             case 'HC_SR04':
                 return new HC_SR04Component(name);
+            case 'N10':
+                return new N10Component(name);
             default:
                 return new Component(type, name);
         }
