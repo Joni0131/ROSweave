@@ -17,9 +17,11 @@ MicroRosPublishers::MicroRosPublishers(int max_publishers, rcl_node_t *node, rcl
     Serial.println("[MicroRosPublishers] Creating executor...");
     createExecutor();
     Serial.println("[MicroRosPublishers] Executor created");
-    // Synchronize time with the agent
+    // Synchronize time with the agent. This is refreshed periodically from
+    // spinPub(); see syncTimeIfDue().
     Serial.println("[MicroRosPublishers] Synchronizing time with agent...");
     rmw_uros_sync_session(timeout_ms);
+    this->last_time_sync_ms = millis();
     Serial.println("[MicroRosPublishers] Time synchronized");
 }
 
@@ -148,8 +150,35 @@ rcl_publisher_t *MicroRosPublishers::getPublisher(int id)
     return &(this->publishers[id]);
 }
 
+void MicroRosPublishers::syncTimeIfDue()
+{
+    const uint32_t now_ms = millis();
+    if ((uint32_t)(now_ms - this->last_time_sync_ms) < kTimeSyncIntervalMs)
+    {
+        return;
+    }
+
+    // Bound the blocking time. 100 ms of no UART draining is ~1.6 kB at the
+    // N10's 16.3 kB/s, well inside the 16 kB driver ring buffer, so a resync
+    // cannot lose lidar bytes. On failure retry sooner than the full period.
+    if (rmw_uros_sync_session(kTimeSyncTimeoutMs))
+    {
+        this->last_time_sync_ms = millis();
+    }
+    else
+    {
+        log_w("rmw_uros_sync_session() failed; retrying in %u ms",
+              (unsigned)kTimeSyncRetryMs);
+        this->last_time_sync_ms = millis() - (kTimeSyncIntervalMs - kTimeSyncRetryMs);
+    }
+}
+
 void MicroRosPublishers::spinPub()
 {
+    // Keep the micro-ROS epoch aligned with the host so sensor stamps stay in
+    // the TF history window (a one-shot boot sync drifts/gets stale).
+    this->syncTimeIfDue();
+
     // RCL_RET_TIMEOUT is the normal result when no entity became ready within
     // the spin slice; it must not be logged as an error.
     rcl_ret_t rc = rclc_executor_spin_some(&(this->executor_pub),

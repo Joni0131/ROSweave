@@ -28,6 +28,19 @@ private:
     int spintime_ms;
     const int timeout_ms = 1000;
 
+    // micro-ROS only establishes the clock epoch when rmw_uros_sync_session()
+    // is called. A single sync at boot is not enough: the ESP32 timer drifts
+    // against the agent, and the host clock can also be stepped by NTP. Either
+    // way the sensor stamps (rmw_uros_epoch_nanos()) end up ahead of the host
+    // TF, so tf2 cannot transform them yet and slam_toolbox/RViz message
+    // filters overflow ("queue is full"). Re-sync periodically to keep the
+    // stamps inside the TF buffer.
+    static const uint32_t kTimeSyncIntervalMs = 10000;
+    static const uint32_t kTimeSyncRetryMs = 1000;
+    static const uint32_t kTimeSyncTimeoutMs = 100;
+    uint32_t last_time_sync_ms = 0;
+    void syncTimeIfDue();
+
     bool createPublisher(rosidl_message_type_support_t type_support, char *topic_name);
 
     /// @brief Create a timer
