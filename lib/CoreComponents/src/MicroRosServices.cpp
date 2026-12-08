@@ -56,7 +56,13 @@ rcl_service_t *MicroRosServices::getService(int id)
 
 void MicroRosServices::spinSrv()
 {
-    RCSOFTCHECK(rclc_executor_spin_some(&(this->executor_srv), RCL_MS_TO_NS(this->spintime_ms)));
+    // RCL_RET_TIMEOUT means "no request within the slice", not a failure.
+    rcl_ret_t rc = rclc_executor_spin_some(&(this->executor_srv),
+                                           RCL_MS_TO_NS(this->spintime_ms));
+    if (rc != RCL_RET_OK && rc != RCL_RET_TIMEOUT)
+    {
+        log_w("rclc_executor_spin_some(srv) failed: %d", rc);
+    }
 }
 
 int MicroRosServices::getServiceCount()

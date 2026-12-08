@@ -22,12 +22,23 @@ namespace
     // hardware capture).
     constexpr uint32_t kN10Baud = 230400;
 
-    // Ring-buffer size for the UART. The device pushes ~34 kB/s at ~21 rev/s
-    // (28 packets x 58 bytes), so a 100 ms spin tick drains ~3.4 kB. 16 kB of
-    // ring buffer survives multi-second stalls of the Arduino loop task
-    // (e.g. Wi-Fi reconnects) without losing frames; an 8 kB buffer lost
-    // ~40% of frames under load on real hardware.
+    // Ring-buffer size for the UART. The N10 pushes ~16.3 kB/s
+    // (4500 points/s / 16 points per packet x 58 bytes, i.e. ~280 packets/s
+    // and ~10 rev/s at 28 packets/rev), so even a 230 ms spin period only
+    // drains ~3.7 kB. 16 kB survives a >1 s stall of the Arduino loop task
+    // (e.g. Wi-Fi reconnects) without losing frames. An earlier 8 kB buffer
+    // appeared to lose frames, but the loss did not change when it was
+    // doubled, so buffer overflow was not the cause.
     constexpr size_t kN10RxBufferSize = 16384;
+
+    // RX FIFO-full interrupt threshold. For every baud rate above 57600 the
+    // Arduino core overrides the requested threshold with 120 bytes, leaving
+    // only SOC_UART_FIFO_LEN - 120 = 8 bytes (0.35 ms at 230400) before the
+    // hardware FIFO overflows. Any interrupt latency above that (Wi-Fi/BT
+    // activity, flash cache stalls) silently discards a full FIFO. 32 bytes
+    // keeps ~4.2 ms of headroom without generating an unreasonable number of
+    // UART events.
+    constexpr uint8_t kN10RxFifoFull = 32;
 
     // GPIOs that must not be used for the scanner UART:
     //   0      BOOT strap (pulled low at reset = download mode)
@@ -44,7 +55,8 @@ namespace
 N10Lidar::N10Lidar(HardwareSerial *uart, int rxPin, int txPin, GeneralTopic *scanTopic,
                    MicroRosPublishers *publishers, float *range_bins, float *intensity_bins,
                    const std::string &frameId, size_t bins, double rangeMin, double rangeMax)
-    : uart(uart), scanTopic(scanTopic), publishers(publishers), frame_id(frameId),
+    : uart(uart), scanTopic(scanTopic), publishers(publishers),
+      rx_pin(rxPin), tx_pin(txPin), frame_id(frameId),
       bins(bins), range_min(rangeMin), range_max(rangeMax),
       range_bins(range_bins), intensity_bins(intensity_bins),
       accumulator(bins, range_bins, intensity_bins)
@@ -67,7 +79,38 @@ N10Lidar::N10Lidar(HardwareSerial *uart, int rxPin, int txPin, GeneralTopic *sca
         Serial.printf("[N10Lidar] setRxBufferSize(%u) failed (got %u); scans will lose data.\n",
                       (unsigned)kN10RxBufferSize, (unsigned)rx_buf);
     }
-    uart->begin(kN10Baud, SERIAL_8N1, (int8_t)rxPin, (int8_t)txPin);
+
+    // Do NOT begin() here. The component is constructed inside setupHW(),
+    // before setup() enters loop(); Wi-Fi/agent setup and the 1 s startup
+    // delay can easily exceed the ~1 s the 16 kB ring buffer survives at
+    // 16.3 kB/s. Starting from the first scanCallback means the first drain
+    // happens immediately and nothing is lost during boot.
+    this->initialized = this->initTopics() && this->registerCallbacks();
+}
+
+void N10Lidar::startUart()
+{
+    if (this->uart_started || this->uart == nullptr)
+    {
+        return;
+    }
+
+    this->uart->begin(kN10Baud, SERIAL_8N1, (int8_t)this->rx_pin, (int8_t)this->tx_pin);
+
+    // begin() forces the FIFO-full threshold to 120 bytes at this baud, so it
+    // must be lowered *after* the driver is installed. Without this, 8 bytes
+    // of headroom means a ~0.35 ms interrupt latency already overflows the
+    // hardware FIFO.
+    this->uart->setRxFIFOFull(kN10RxFifoFull);
+
+    // Count the UART driver's own error events. The Arduino core only logs
+    // them through log_w(), which is compiled out at the default log level,
+    // and they are the only direct evidence of *why* bytes are wrong:
+    // dropped bytes (FIFO/buffer overflow) versus damaged framing.
+    this->uart->onReceiveError([this](hardwareSerial_error_t err) { this->countUartError(err); });
+    this->diag_window_start_ms = millis();
+    this->diag_last_drain_ms = this->diag_window_start_ms;
+    this->uart_started = true;
 
     // Pin-state triage: the UART RX idles HIGH. If the level reads low
     // right after begin(), something else is driving/loading the pin
@@ -76,8 +119,8 @@ N10Lidar::N10Lidar(HardwareSerial *uart, int rxPin, int txPin, GeneralTopic *sca
     // transmits but the ESP receives 0 bytes.
     Serial.printf("[N10Lidar] pin levels after begin(): rx(GPIO%d)=%d tx(GPIO%d)=%d "
                   "(rx should idle at 1)\n",
-                  rxPin, gpio_get_level((gpio_num_t)rxPin),
-                  txPin, gpio_get_level((gpio_num_t)txPin));
+                  this->rx_pin, gpio_get_level((gpio_num_t)this->rx_pin),
+                  this->tx_pin, gpio_get_level((gpio_num_t)this->tx_pin));
 
 #if N10_TX_SELFTEST
     {
@@ -103,18 +146,22 @@ N10Lidar::N10Lidar(HardwareSerial *uart, int rxPin, int txPin, GeneralTopic *sca
         }
         frame[n10::kPacketSize - 1] = sum;
 
-        uart->write(frame, sizeof(frame));
-        uart->flush();
+        this->uart->write(frame, sizeof(frame));
+        this->uart->flush();
         Serial.println("[N10Lidar] TX self-test frame sent - jumper TX<->RX to "
                        "verify the RX path, then set N10_TX_SELFTEST back to 0");
     }
 #endif
-
-    this->initialized = this->initTopics() && this->registerCallbacks();
 }
 
 N10Lidar::~N10Lidar()
 {
+    // The UART error callback captures `this`; detach it before the object
+    // memory goes away (matters on the init-failure rollback path).
+    if (this->uart != nullptr)
+    {
+        this->uart->onReceiveError(nullptr);
+    }
     free(this->range_bins);
     free(this->intensity_bins);
 }
@@ -135,8 +182,11 @@ bool N10Lidar::initTopics()
     msg->angle_min = 0.0f;
     msg->angle_increment = increment;
     msg->angle_max = increment * (float)(this->bins - 1);
-    msg->time_increment = increment;
-    msg->scan_time = 0.0f; // updated once a full revolution has been timed
+    // time_increment and scan_time are durations in SECONDS, not radians.
+    // Both are filled in from measured wall-clock time on the first full
+    // revolution (see publishScan).
+    msg->time_increment = 0.0f;
+    msg->scan_time = 0.0f;
     msg->range_min = (float)this->range_min;
     msg->range_max = (float)this->range_max;
 
@@ -167,6 +217,24 @@ void N10Lidar::publishScan()
         (sensor_msgs__msg__LaserScan *)this->scanTopic->getMsg();
     msg->header.stamp.sec = (int32_t)(time_ns / 1000000000);
     msg->header.stamp.nanosec = (uint32_t)(time_ns % 1000000000);
+
+    // scan_time is the time between two consecutive revolutions, and
+    // time_increment is the nominal time between adjacent beams. The first
+    // publication is a partial revolution, so only trust intervals inside
+    // the N10's plausible range.
+    uint32_t now_ms = millis();
+    if (this->have_last_publish)
+    {
+        double scan_time = (double)(now_ms - this->last_publish_ms) / 1000.0;
+        if (scan_time > 0.02 && scan_time < 5.0)
+        {
+            msg->scan_time = (float)scan_time;
+            msg->time_increment = (float)(scan_time / (double)this->bins);
+        }
+    }
+    this->last_publish_ms = now_ms;
+    this->have_last_publish = true;
+
     this->diag_publishes++;
     rcl_ret_t rc = rcl_publish(this->publishers->getPublisher(this->scanTopic->getID()), msg, NULL);
     if (rc != RCL_RET_OK)
@@ -184,10 +252,24 @@ void N10Lidar::drainUart()
 {
     uint8_t buffer[256];
 
-    while (this->uart->available() > 0)
+    for (;;)
     {
         size_t want = (size_t)this->uart->available();
-        if (want > sizeof(buffer))
+        if (want == 0)
+        {
+            // Always issue read() at least once, even when available() says
+            // the ring buffer is empty. The ESP-IDF UART driver stashes the
+            // FIFO contents and disables RX interrupts when its ring buffer
+            // fills (UART_BUFFER_FULL). It only retries that stash from
+            // uart_check_buf_full(), which the Arduino read() path calls
+            // when the ring buffer comes up empty. Reading exactly
+            // available() bytes and stopping therefore leaves the driver
+            // permanently stalled: the stash is not counted in available(),
+            // the FIFO overflows forever, and each overflow resets the FIFO.
+            // One 1-byte probe read lets it recover.
+            want = 1;
+        }
+        else if (want > sizeof(buffer))
         {
             want = sizeof(buffer);
         }
@@ -252,37 +334,132 @@ void N10Lidar::scanCallback(rcl_timer_t *timer, int64_t last_call_time)
 {
     (void)timer;
     (void)last_call_time;
+    // Start receiving on the first loop-driven tick (see the header comment
+    // in startUart), then drain immediately so the first bytes are parsed.
+    this->startUart();
+
+    // Record how late this callback is and how much data had accumulated.
+    // If the max gap is ~100 ms the executor is healthy and the loss is in
+    // the UART driver/ISR; if it is hundreds of ms to seconds, something
+    // else in the loop (Wi-Fi/micro-ROS/I2C) is blocking the drain.
+    uint32_t now_ms = millis();
+    if (this->diag_last_drain_ms != 0)
+    {
+        uint32_t gap_ms = now_ms - this->diag_last_drain_ms;
+        if (gap_ms > this->diag_max_drain_gap_ms)
+        {
+            this->diag_max_drain_gap_ms = gap_ms;
+        }
+    }
+    this->diag_last_drain_ms = now_ms;
+    uint32_t backlog = (uint32_t)this->uart->available();
+    if (backlog > this->diag_max_backlog)
+    {
+        this->diag_max_backlog = backlog;
+    }
+
     this->drainUart();
 
-    // One status line every ~10 s (100 ticks at the 100 ms default): bytes
-    // arriving, frames decoded, scans published. Zero bytes means wiring or
-    // baud is wrong; bytes but no packets means protocol/framing trouble;
-    // packets but no publishes means the wrap detection never fires.
-    if (++this->diag_ticks >= 100)
+    // One status line per ~10 s of WALL-CLOCK time, not per 100 callbacks.
+    // The timer is nominal 100 ms, but Configuration::spin() used to run
+    // three blocking rclc_executor_spin_some(100 ms) calls plus a 100 ms
+    // delay, so the callback actually ran at ~4 Hz and 100 callbacks covered
+    // ~23 s. Counting callbacks as "10 s" over-reported every rate by ~2.3x
+    // in the earlier investigation. Elapsed time keeps this correct no
+    // matter how the loop is scheduled.
+    uint32_t elapsed_ms = now_ms - this->diag_window_start_ms;
+    if (elapsed_ms < 10000)
     {
-        this->diag_ticks = 0;
-        Serial.printf("[N10Lidar] status (last 10 s): %u bytes, %u packets, "
-                      "%u scans published (%u errors total)\n",
-                      this->diag_bytes, this->diag_packets,
-                      this->diag_publishes, this->diag_publish_errors);
-        if (this->diag_publishes > 0)
-        {
-            // Packets per published scan: the device sends ~28 packets per
-            // revolution, so a value far below that means frame loss, and a
-            // value above it means spurious wraps.
-            Serial.printf("[N10Lidar] packets per scan: %.1f\n",
-                          (double)this->diag_packets / (double)this->diag_publishes);
-        }
-        // Loss mechanism triage: checksum failures mean frames arrived but
-        // were rejected (corruption or a gap straddling them); resync bytes
-        // are the garbage burned while hunting for the next magic.
-        Serial.printf("[N10Lidar] rejects: %u checksum-fail, %u resync bytes\n",
-                      (unsigned)this->decoder.stat_checksum_fail(),
-                      (unsigned)this->decoder.stat_resync_bytes());
-        this->decoder.resetStats(); // per-window counters, like the others
-        this->diag_bytes = 0;
-        this->diag_packets = 0;
-        this->diag_publishes = 0;
+        return;
+    }
+    this->diag_window_start_ms = now_ms;
+    const double seconds = (double)elapsed_ms / 1000.0;
+    const double bytes_per_s = (double)this->diag_bytes / seconds;
+    const double packets_per_s = (double)this->diag_packets / seconds;
+    const double scans_per_s = (double)this->diag_publishes / seconds;
+
+    Serial.printf("[N10Lidar] status (%.2f s): %u bytes (%.1f kB/s), "
+                  "%u packets (%.1f pkt/s), %u scans (%.2f Hz), "
+                  "%u publish errors total\n",
+                  seconds, this->diag_bytes, bytes_per_s / 1000.0,
+                  this->diag_packets, packets_per_s,
+                  this->diag_publishes, scans_per_s,
+                  this->diag_publish_errors);
+    // A healthy N10: ~16.3 kB/s, ~280 pkt/s, ~10 rev/s at 28 packets/rev.
+    // More than the 230400-baud line rate (23.04 kB/s) is physically
+    // impossible and means the window/counter logic is wrong, not the link.
+    if (bytes_per_s > 23040.0)
+    {
+        Serial.println("[N10Lidar] WARNING: measured byte rate exceeds the "
+                       "230400-baud line rate; the status window is wrong.");
+    }
+    if (this->diag_publishes > 0)
+    {
+        // Packets per published scan: the device sends ~28 packets per
+        // revolution, so a value far below that means frame loss, and a
+        // value above it means spurious wraps.
+        Serial.printf("[N10Lidar] packets per scan: %.1f (expected ~28)\n",
+                      (double)this->diag_packets / (double)this->diag_publishes);
+    }
+    // Loss mechanism triage: checksum failures mean frames arrived but
+    // were rejected; resync bytes are the garbage burned while hunting for
+    // the next magic. The counters alone CANNOT distinguish a corrupted
+    // byte from a single dropped byte (both destroy exactly one frame).
+    // Scheduling evidence: >~200 ms means the loop stopped calling the drain
+    // (Wi-Fi/micro-ROS/I2C blocked it); ~100 ms with a large backlog means
+    // the UART ISR/driver is losing bytes even though the loop is on time.
+    Serial.printf("[N10Lidar] scheduling: max drain gap %lu ms, max backlog %lu B\n",
+                  (unsigned long)this->diag_max_drain_gap_ms,
+                  (unsigned long)this->diag_max_backlog);
+    Serial.printf("[N10Lidar] rejects: %u checksum-fail, %u resync bytes\n",
+                  (unsigned)this->decoder.stat_checksum_fail(),
+                  (unsigned)this->decoder.stat_resync_bytes());
+    // UART driver events settle that question: overflow means bytes were
+    // lost, frame/parity/break means the line or baud is damaged.
+    Serial.printf("[N10Lidar] uart errors: fifo_ovf=%lu buffer_full=%lu "
+                  "frame=%lu parity=%lu break=%lu\n",
+                  (unsigned long)this->diag_uart_fifo_ovf,
+                  (unsigned long)this->diag_uart_buffer_full,
+                  (unsigned long)this->diag_uart_frame_err,
+                  (unsigned long)this->diag_uart_parity_err,
+                  (unsigned long)this->diag_uart_break);
+
+    this->decoder.resetStats(); // per-window counters, like the others
+    this->diag_bytes = 0;
+    this->diag_packets = 0;
+    this->diag_publishes = 0;
+    this->diag_uart_fifo_ovf = 0;
+    this->diag_uart_buffer_full = 0;
+    this->diag_uart_frame_err = 0;
+    this->diag_uart_parity_err = 0;
+    this->diag_uart_break = 0;
+    this->diag_max_drain_gap_ms = 0;
+    this->diag_max_backlog = 0;
+}
+
+void N10Lidar::countUartError(hardwareSerial_error_t err)
+{
+    // Runs in the Arduino UART event task, not the main loop. Keep it to a
+    // counter increment: 32-bit aligned stores are atomic on the ESP32.
+    switch (err)
+    {
+    case UART_FIFO_OVF_ERROR:
+        this->diag_uart_fifo_ovf++;
+        break;
+    case UART_BUFFER_FULL_ERROR:
+        this->diag_uart_buffer_full++;
+        break;
+    case UART_FRAME_ERROR:
+        this->diag_uart_frame_err++;
+        break;
+    case UART_PARITY_ERROR:
+        this->diag_uart_parity_err++;
+        break;
+    case UART_BREAK_ERROR:
+        this->diag_uart_break++;
+        break;
+    default:
+        break;
     }
 }
 
@@ -313,6 +490,16 @@ N10Lidar::N10FactoryResult N10Lidar::createFromJsonN10(
     // Extract the configuration. Every field is optional so a minimal config
     // keeps working; defaults follow docs/README.md.
     int updateInterval = component["config"]["topicUpdateInterval"] | 100;
+    // This timer is the only thing that drains the UART, so it must stay
+    // well below the ~1 s the 16 kB ring buffer survives at 16.3 kB/s. A
+    // 250 ms period accumulates ~4 kB; anything slower risks a buffer-full
+    // stall (the driver itself is also hardened against that now).
+    if (updateInterval > 250)
+    {
+        Serial.printf("[createComponentN10] topicUpdateInterval %d ms is too slow "
+                      "for UART draining; clamping to 250 ms.\n", updateInterval);
+        updateInterval = 250;
+    }
     const char *topicName = component["config"]["topic"] | "/scan";
     const char *frameIdValue = component["config"]["frameId"] | "laser_link";
     int bins = component["config"]["bins"] | 360;

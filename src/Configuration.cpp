@@ -69,10 +69,15 @@ void Configuration::spin()
     {
         return;
     }
+    // Each spin_some() already blocks up to spintime_ms waiting for work.
+    // The extra delay(spintime_ms) that used to follow them added a full
+    // period to every loop and pushed the cycle to ~400 ms, so the N10 UART
+    // was drained only ~4x/s. Keep only a 1 ms yield so the Wi-Fi/IDF tasks
+    // still get CPU even when every executor returns immediately.
     this->publishers->spinPub();
     this->services->spinSrv();
     this->subscribers->spinSub();
-    delay(this->spintime_ms); // Delay to allow other tasks to run
+    delay(1);
 }
 
 void Configuration::configWifi(String ssid, String password, IPAddress ip, int port)

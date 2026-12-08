@@ -150,7 +150,14 @@ rcl_publisher_t *MicroRosPublishers::getPublisher(int id)
 
 void MicroRosPublishers::spinPub()
 {
-    RCSOFTCHECK(rclc_executor_spin_some(&(this->executor_pub), RCL_MS_TO_NS(this->spintime_ms)));
+    // RCL_RET_TIMEOUT is the normal result when no entity became ready within
+    // the spin slice; it must not be logged as an error.
+    rcl_ret_t rc = rclc_executor_spin_some(&(this->executor_pub),
+                                           RCL_MS_TO_NS(this->spintime_ms));
+    if (rc != RCL_RET_OK && rc != RCL_RET_TIMEOUT)
+    {
+        log_w("rclc_executor_spin_some(pub) failed: %d", rc);
+    }
 }
 
 int MicroRosPublishers::getPublisherCount()

@@ -104,7 +104,13 @@ rcl_subscription_t *MicroRosSubscribers::getSubscriber(int id)
 
 void MicroRosSubscribers::spinSub()
 {
-    RCSOFTCHECK(rclc_executor_spin_some(&(this->executor_sub), RCL_MS_TO_NS(this->spintime_ms)));
+    // RCL_RET_TIMEOUT means "no message within the slice", not a failure.
+    rcl_ret_t rc = rclc_executor_spin_some(&(this->executor_sub),
+                                           RCL_MS_TO_NS(this->spintime_ms));
+    if (rc != RCL_RET_OK && rc != RCL_RET_TIMEOUT)
+    {
+        log_w("rclc_executor_spin_some(sub) failed: %d", rc);
+    }
 }
 
 int MicroRosSubscribers::getSubscriberCount()
