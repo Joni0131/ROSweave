@@ -1,3 +1,5 @@
+# Host-side unit tests
+
 This directory is intended for PlatformIO Test Runner and project tests.
 
 Unit Testing is a software testing method by which individual units of
@@ -6,10 +8,60 @@ control data, usage procedures, and operating procedures, are tested to
 determine whether they are fit for use. Unit testing finds problems early
 in the development cycle.
 
-To run the unit tests for `MyWebServer`, execute the following command in the project root:
+## How the native tests work
+
+The firmware target (ESP32 + Arduino + micro-ROS) cannot be unit-tested
+as-is: every component is entangled with the embedded stack. Instead,
+`platformio.ini [env:native]` defines a host environment in which each test
+compiles the REAL implementation file(s) directly — `#include
+"../../lib/<Lib>/src/<Unit>.cpp"` — so the shipped code is exercised
+without modification:
+
+- **Dependency-free units** (`N10Parser.cpp`, `MPU9250Scaling.cpp`) need no
+  mocks at all.
+- **Units with a small, opaque C surface** (`GeneralTopic`, `Motor`,
+  `ServoMotor`) compile against the mock headers in `test/mocks/`:
+  stand-ins for Arduino/ESP32Servo/ArduinoJson, rosidl_runtime_c string and
+  sequence functions, the generated message structs, and rcl/rclc types.
+  The mocks record calls (pin writes, servo angles, publishes, log lines)
+  so the tests can assert on behaviour. Where a real class cannot compile
+  on the host (the micro-ROS registries), the test provides doubles that
+  keep the REAL header's interface but record registrations instead of
+  calling rclc.
+
+Rules that keep this working (see also the `[env:native]` comment in
+`platformio.ini`):
+
+- Never `#include` a library header that drags the ESP32/Arduino/micro-ROS
+  graph into the host build beyond what `test/mocks` already provides;
+  `lib_ignore` keeps LDF from building `lib/` in the native env.
+- Mock headers must never be added to the firmware include path.
+
+## Current suites
+
+| Suite                | Unit under test                                    |
+| -------------------- | -------------------------------------------------- |
+| `test_general_topic` | `lib/CoreComponents` GeneralTopic memory semantics |
+| `test_n10_parser`    | `lib/RangeSensor` N10 frame decoder + scan accumulator |
+| `test_mpu9250_scaling` | `lib/IMU` MPU-9250/AK8963 unit conversions       |
+| `test_motor`         | `lib/Motor` pin config, ServoMotor callbacks, JSON factory |
+
+Units that still need a source refactor (or more mocks) before they can be
+unit-tested: MPU9250 I2C device code, N10Lidar UART transport, HC-SR04,
+MyWebServer.
+
+## Running the tests
+
+Run all native tests from the project root:
 
 ```bash
-platformio test
+pio test -e native
+```
+
+Or a single suite:
+
+```bash
+pio test -e native -f test_motor
 ```
 
 More information about PlatformIO Unit Testing:
