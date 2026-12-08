@@ -324,6 +324,25 @@ be extrapolated. Fix by re-running `rmw_uros_sync_session()` periodically
 or when the host clock changes; verify with
 `ros2 topic echo /scan --field header.stamp` against `date +%s`.
 
+## Downstream issue 3: scan mirrored left/right in RViz (fixed 2026-12-08)
+
+Symptom: front and rear line up with the car, but obstacles on the car's left
+appear on the right in RViz (and vice versa). A pure mirror like this cannot be
+a mount pose error - a yaw offset would swap front and rear as well.
+
+Cause: the N10 reports its sweep angle **clockwise** (the vendor point cloud
+uses `y = -range*sin(angle)`), while `sensor_msgs/LaserScan` defines +angle to
+the **left** (counter-clockwise). The firmware's `ScanAccumulator::binFor()`
+was indexing bins directly with the device angle, so a point on the right
+(device +90 deg) was published at ROS +90 deg (left). The vendor ROS driver
+avoids this by indexing with `360 - degree`.
+
+Fix: `binFor()` now mirrors the device angle through `360 - angle` before
+binning. Device 0 deg stays at bin 0 (forward), device 90 deg (right) maps to
+-90 deg, and device 180 deg stays at the rear. No firmware config or URDF
+change is needed; reflash and the RViz scan should match the room. The mirror
+is already covered by `test/test_n10_parser/test_n10_parser.cpp`.
+
 ## Diagnostic cheat-sheet (already in firmware)
 
 - Boot: `[N10Lidar] boot pkt N: start=.. end=.. points=..` (first 40 frames —
@@ -350,3 +369,5 @@ or when the host clock changes; verify with
 - `b57f1b6` MODE_PIN 15 → 5 (precautionary; UART1 is 17/18, no conflict)
 - this commit: wall-clock status window, UART error counters, deferred UART
   start, FIFO threshold, stall recovery, loop-speed and LaserScan time fixes
+- this commit: mirror the N10's clockwise device angles into the
+  counter-clockwise LaserScan convention (left/right swap in RViz)

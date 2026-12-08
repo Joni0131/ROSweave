@@ -325,8 +325,10 @@ void test_decoder_max_out_limits_output(void)
 
 // --- ScanAccumulator -------------------------------------------------------
 
-// Device angle -> bin mapping: 0 deg lands on bin 0, 180 deg on the middle
-// bin, and the last bin covers the final slice.
+// Device angle -> bin mapping. The N10 sweeps clockwise, so the accumulator
+// mirrors device angles through 360 - angle onto the counter-clockwise
+// LaserScan. Device 0 deg (forward) lands on bin 0 and 180 deg on the middle
+// bin; the two sides swap relative to the raw device angle.
 void test_accumulator_bin_mapping(void)
 {
     const size_t bins = 36;
@@ -345,10 +347,10 @@ void test_accumulator_bin_mapping(void)
     pkt.start_angle_deg = 0.0f;
     pkt.end_angle_deg = 0.0f;
     pkt.point_count = 4;
-    pkt.points[0].angle_deg = 0.0f;   // bin 0
-    pkt.points[1].angle_deg = 10.0f;  // bin 1
-    pkt.points[2].angle_deg = 180.0f; // bin 18
-    pkt.points[3].angle_deg = 350.0f; // bin 35
+    pkt.points[0].angle_deg = 0.0f;   // forward -> bin 0
+    pkt.points[1].angle_deg = 10.0f;  // device 10 deg (right) -> -10 deg -> bin 35
+    pkt.points[2].angle_deg = 180.0f; // behind -> bin 18
+    pkt.points[3].angle_deg = 350.0f; // device 350 deg (left) -> +10 deg -> bin 1
     for (int i = 0; i < 4; i++)
     {
         pkt.points[i].range_m = 1.0f + (float)i;
@@ -358,9 +360,9 @@ void test_accumulator_bin_mapping(void)
 
     TEST_ASSERT_EQUAL_FLOAT(1.0f, acc.ranges()[0]);
     TEST_ASSERT_EQUAL_UINT8(1, (uint8_t)acc.intensities()[0]);
-    TEST_ASSERT_EQUAL_FLOAT(2.0f, acc.ranges()[1]);
+    TEST_ASSERT_EQUAL_FLOAT(2.0f, acc.ranges()[35]);
     TEST_ASSERT_EQUAL_FLOAT(3.0f, acc.ranges()[18]);
-    TEST_ASSERT_EQUAL_FLOAT(4.0f, acc.ranges()[35]);
+    TEST_ASSERT_EQUAL_FLOAT(4.0f, acc.ranges()[1]);
     // Untouched bins keep the no-return baseline.
     TEST_ASSERT_TRUE(isinf((double)acc.ranges()[5]));
 }
@@ -376,7 +378,7 @@ void test_accumulator_overwrite(void)
     Packet pkt;
     memset(&pkt, 0, sizeof(pkt));
     pkt.point_count = 1;
-    pkt.points[0].angle_deg = 90.0f;
+    pkt.points[0].angle_deg = 90.0f; // device right -> ROS -90 deg -> bin 270
     pkt.points[0].range_m = 2.5f;
     pkt.points[0].intensity = 10;
     acc.addPacket(pkt);
@@ -385,8 +387,8 @@ void test_accumulator_overwrite(void)
     pkt.points[0].intensity = 200;
     acc.addPacket(pkt);
 
-    TEST_ASSERT_EQUAL_FLOAT(7.25f, acc.ranges()[90]);
-    TEST_ASSERT_EQUAL_UINT8(200, (uint8_t)acc.intensities()[90]);
+    TEST_ASSERT_EQUAL_FLOAT(7.25f, acc.ranges()[270]);
+    TEST_ASSERT_EQUAL_UINT8(200, (uint8_t)acc.intensities()[270]);
 }
 
 // resetBins() restores the no-return baseline but keeps the revolution
@@ -402,12 +404,12 @@ void test_accumulator_reset_bins_keeps_tracking(void)
     memset(&pkt, 0, sizeof(pkt));
     pkt.start_angle_deg = 300.0f;
     pkt.point_count = 1;
-    pkt.points[0].angle_deg = 300.0f;
+    pkt.points[0].angle_deg = 300.0f; // mirrored to +60 deg -> bin 60
     pkt.points[0].range_m = 3.0f;
     acc.addPacket(pkt);
 
     acc.resetBins();
-    TEST_ASSERT_TRUE(isinf((double)acc.ranges()[300]));
+    TEST_ASSERT_TRUE(isinf((double)acc.ranges()[60]));
 
     // Tracking kept: a packet that wraps past 300 deg backwards is a wrap.
     Packet wrapped;

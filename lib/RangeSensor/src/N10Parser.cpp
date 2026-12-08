@@ -202,9 +202,24 @@ namespace n10
 
     size_t ScanAccumulator::binFor(float angle_deg) const
     {
-        // Device 0 deg maps to bin 0; the angle is guaranteed to be in
-        // [0, 360), but clamp defensively against float rounding.
-        size_t bin = (size_t)(angle_deg * (float)bins_ / 360.0f);
+        // The N10 reports angles CLOCKWISE viewed from above (the vendor
+        // driver's point cloud uses y = -range*sin(angle)), while
+        // sensor_msgs/LaserScan defines +angle to the LEFT (counter-clockwise,
+        // REP 103/105). Mirror the device angle through 360 - angle before
+        // binning: device 0 deg stays on bin 0 (forward), but device 90 deg
+        // (car's right) lands at -90 deg in the scan instead of +90 deg.
+        // Without this the scan is mirrored left/right in RViz while the
+        // front and rear still line up.
+        float ros_deg = 360.0f - angle_deg;
+        if (ros_deg >= 360.0f)
+        {
+            ros_deg -= 360.0f; // angle_deg == 0
+        }
+        if (ros_deg < 0.0f)
+        {
+            ros_deg = 0.0f;
+        }
+        size_t bin = (size_t)(ros_deg * (float)bins_ / 360.0f);
         if (bin >= bins_)
         {
             bin = bins_ - 1;

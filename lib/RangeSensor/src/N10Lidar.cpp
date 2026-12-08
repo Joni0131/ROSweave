@@ -176,8 +176,10 @@ bool N10Lidar::initTopics()
         return false;
     }
 
-    // Full-circle scan: bin i covers [i * 2pi/bins, (i+1) * 2pi/bins) and the
-    // device's 0 deg lands on bin 0 (see N10Parser.h).
+    // Full-circle scan: bin i covers [i * 2pi/bins, (i+1) * 2pi/bins) with
+    // +angle to the left (REP 103/105), and the device's 0 deg lands on bin 0.
+    // The accumulator mirrors the N10's clockwise device angles onto this
+    // counter-clockwise scan (see N10Parser.h).
     const float increment = (float)(2.0 * M_PI / (double)this->bins);
     msg->angle_min = 0.0f;
     msg->angle_increment = increment;

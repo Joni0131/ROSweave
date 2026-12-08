@@ -95,9 +95,12 @@ namespace n10
     };
 
     // Maps decoded packets onto fixed angular bins and detects revolution
-    // boundaries. Bin i covers device angles [i * 360/bins, (i+1) * 360/bins);
-    // the device's 0 deg therefore lands on bin 0. Bins with no return read
-    // as +INFINITY.
+    // boundaries. Bin i corresponds to LaserScan angle i * 2pi/bins, with
+    // +angle to the left in the robot frame. The N10 reports its angles
+    // clockwise, so an input device angle is mirrored through 360 - angle:
+    // device 0 deg (forward) lands on bin 0, device 90 deg (right) on the bin
+    // for -90 deg, and device 180 deg (behind) on the middle bin. Bins with no
+    // return read as +INFINITY.
     //
     // The accumulator does not own memory: the caller supplies two float
     // arrays of `bins` elements (ranges and intensities) and must keep them
