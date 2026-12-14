@@ -45,11 +45,26 @@ namespace mock_arduino
         return lines;
     }
 
+    // Fake wall-clock milliseconds. Tests advance it explicitly (see
+    // advanceMs()) so time-dependent firmware logic (e.g. the ServoMotor
+    // drive watchdog) can be tested without real waiting.
+    inline uint32_t &clockMs()
+    {
+        static uint32_t ms = 0;
+        return ms;
+    }
+
+    inline void advanceMs(uint32_t delta)
+    {
+        clockMs() += delta;
+    }
+
     inline void reset()
     {
         pinModeCalls().clear();
         digitalWriteCalls().clear();
         serialLines().clear();
+        clockMs() = 0;
     }
 } // namespace mock_arduino
 
@@ -61,6 +76,23 @@ inline void pinMode(int pin, int mode)
 inline void digitalWrite(int pin, int value)
 {
     mock_arduino::digitalWriteCalls().push_back(std::make_pair(pin, value));
+}
+
+// Fake-clock Arduino time API: millis()/micros() read the mock clock, and
+// delay() advances it (tests never block on real time).
+inline unsigned long millis()
+{
+    return mock_arduino::clockMs();
+}
+
+inline unsigned long micros()
+{
+    return (unsigned long)mock_arduino::clockMs() * 1000UL;
+}
+
+inline void delay(unsigned long ms)
+{
+    mock_arduino::clockMs() += (uint32_t)ms;
 }
 
 class MockSerial

@@ -28,6 +28,11 @@ private:
     std::string joint_name;
     std::string frame_id;
     double last_command = 0.0; // radians for SG90_180, radians/s for SG90_360
+    uint32_t last_command_ms = 0;
+    // Continuous-rotation drives stop when no new command arrives within
+    // this window (Wi-Fi drop, agent crash, host shutdown): the PWM would
+    // otherwise hold the last commanded velocity indefinitely.
+    uint32_t command_timeout_ms = 1000;
     bool initialized = false;
 
     bool initTopics();

@@ -500,6 +500,78 @@ void test_servo_360_info_reports_velocity(void)
     TEST_ASSERT_EQUAL_FLOAT(1.0f, (float)state->velocity.data[0]);
 }
 
+// --- ServoMotor drive watchdog ---------------------------------------------------
+
+// A continuous-rotation servo holds its last PWM forever, so once commands
+// stop arriving for longer than command_timeout_ms the info timer must force
+// the neutral 90 deg pulse and report zero velocity.
+void test_servo_360_watchdog_stops_after_command_timeout(void)
+{
+    resetTestState();
+    ServoFixture fixture;
+    fixture.create({{10, OUTPUT, 0}}, SG90_360, "drive_joint", "base_link", 2.0);
+
+    fixture.command(1.0); // t=0: writes 135, last_command = 1.0
+    TEST_ASSERT_EQUAL_UINT(1, mock_esp32_servo::writtenAngles().size());
+
+    // Still inside the 1000 ms timeout: nothing changes.
+    mock_arduino::advanceMs(500);
+    fixture.fireInfoTimer();
+    const sensor_msgs__msg__JointState *fresh = fixture.publishedJointState();
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, (float)fresh->velocity.data[0]);
+    TEST_ASSERT_EQUAL_UINT(1, mock_esp32_servo::writtenAngles().size());
+
+    // Past the timeout: the watchdog stops the drive and reports 0.
+    mock_arduino::advanceMs(600); // t=1100 ms > 1000 ms
+    fixture.fireInfoTimer();
+    // The second fire appends to the publish log; take the latest record.
+    TEST_ASSERT_EQUAL_UINT(2, mock_rcl::publishes().size());
+    const sensor_msgs__msg__JointState *stopped =
+        (const sensor_msgs__msg__JointState *)mock_rcl::publishes().back().second;
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, (float)stopped->velocity.data[0]);
+    TEST_ASSERT_EQUAL_UINT(2, mock_esp32_servo::writtenAngles().size());
+    TEST_ASSERT_EQUAL_INT(90, mock_esp32_servo::writtenAngles()[1]);
+
+    // A fresh command re-arms the watchdog and drives again.
+    fixture.command(0.5);
+    TEST_ASSERT_EQUAL_UINT(3, mock_esp32_servo::writtenAngles().size());
+    TEST_ASSERT_EQUAL_INT(113, mock_esp32_servo::writtenAngles()[2]); // 90 + 0.25*90
+}
+
+// The watchdog must never touch an SG90_180 steering servo: a position
+// servo legitimately holds its commanded angle between commands, and
+// forcing 90 deg would yank the wheels straight while the car rolls.
+void test_servo_180_watchdog_never_touches_steering(void)
+{
+    resetTestState();
+    ServoFixture fixture;
+    fixture.create({{9, OUTPUT, 0}}, SG90_180, "steer_joint", "steer_link", 1.0);
+
+    fixture.command(PI / 4.0); // 45 deg
+    mock_arduino::advanceMs(10000); // long past any timeout
+    fixture.fireInfoTimer();
+
+    TEST_ASSERT_EQUAL_UINT(1, mock_esp32_servo::writtenAngles().size());
+    TEST_ASSERT_EQUAL_INT(45, mock_esp32_servo::writtenAngles()[0]);
+    const sensor_msgs__msg__JointState *state = fixture.publishedJointState();
+    TEST_ASSERT_EQUAL_FLOAT((float)(PI / 4.0), (float)state->position.data[0]);
+}
+
+// An unsynced epoch (rmw_uros_epoch_nanos() <= 0) must not produce stamps
+// that are billions of seconds off: infoCallback skips the publish.
+void test_servo_info_skipped_when_epoch_unsynced(void)
+{
+    resetTestState();
+    mock_rmw::epochNanos() = 0;
+    ServoFixture fixture;
+    fixture.create({{10, OUTPUT, 0}}, SG90_360, "drive_joint", "base_link", 2.0);
+
+    fixture.command(1.0);
+    fixture.fireInfoTimer();
+
+    TEST_ASSERT_EQUAL_UINT(0, mock_rcl::publishes().size());
+}
+
 // --- ServoMotor::createFromJsonServo -----------------------------------------------
 
 namespace
@@ -705,6 +777,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_servo_360_rejects_non_finite_without_losing_last_command);
     RUN_TEST(test_servo_180_info_reports_position);
     RUN_TEST(test_servo_360_info_reports_velocity);
+    RUN_TEST(test_servo_360_watchdog_stops_after_command_timeout);
+    RUN_TEST(test_servo_180_watchdog_never_touches_steering);
+    RUN_TEST(test_servo_info_skipped_when_epoch_unsynced);
     RUN_TEST(test_factory_creates_servo_and_topics);
     RUN_TEST(test_factory_rejects_unknown_type);
     RUN_TEST(test_factory_rejects_non_positive_update_interval);

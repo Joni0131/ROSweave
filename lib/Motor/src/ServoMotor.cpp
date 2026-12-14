@@ -170,6 +170,7 @@ void ServoMotor::targetCallback(const void *msgin)
             speed = -this->max_speed_rad_s;
         }
         this->last_command = speed;
+        this->last_command_ms = millis();
 
         int pwm = (int)round(90.0 + (speed / this->max_speed_rad_s) * 90.0);
         if (pwm < 0)
@@ -188,6 +189,19 @@ void ServoMotor::infoCallback(rcl_timer_t *timer, int64_t last_call_time)
 {
     // Get corrected epoch time
     int64_t time_ns = rmw_uros_epoch_nanos();
+    if (time_ns <= 0)
+    {
+        // Unsynced epoch: stamps would be billions of seconds off and get
+        // dropped host-side. Skip until the next successful time sync.
+        static bool warned_unsynced = false;
+        if (!warned_unsynced)
+        {
+            warned_unsynced = true;
+            Serial.printf("[ServoMotor] %s: epoch not synchronized; skipping info publishes until the next successful time sync.\n",
+                          this->joint_name.c_str());
+        }
+        return;
+    }
     auto *msg = (sensor_msgs__msg__JointState *)this->infoTopic->getMsg();
     msg->header.stamp.sec = (int32_t)(time_ns / 1000000000);
     msg->header.stamp.nanosec = (uint32_t)(time_ns % 1000000000);
@@ -199,6 +213,18 @@ void ServoMotor::infoCallback(rcl_timer_t *timer, int64_t last_call_time)
     }
     else
     {
+        // Watchdog: a continuous-rotation servo holds whatever PWM it last
+        // received, so if commands stop arriving (Wi-Fi drop, agent crash,
+        // host shutdown) the drive would keep turning forever. Force the
+        // neutral 90 deg pulse instead.
+        if (this->last_command != 0.0 && this->command_timeout_ms > 0 &&
+            (uint32_t)(millis() - this->last_command_ms) > this->command_timeout_ms)
+        {
+            Serial.printf("[ServoMotor] %s: no command for >%u ms; stopping the drive.\n",
+                          this->joint_name.c_str(), (unsigned)this->command_timeout_ms);
+            this->last_command = 0.0;
+            this->myServo.write(90);
+        }
         // A continuous-rotation servo has no absolute position. Report the
         // commanded velocity and leave position at zero.
         msg->position.data[0] = 0.0;
