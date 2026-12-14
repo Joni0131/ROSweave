@@ -40,6 +40,14 @@ void Configuration::createNode(const char *node_name)
 
 void Configuration::createSupport()
 {
+    // rclc_support_init() fails forever (RCCHECK -> error_loop()) when the
+    // micro-ROS agent is not reachable, e.g. the ESP32 boots before the host
+    // container. Wait for the agent instead of halting the firmware.
+    while (rmw_uros_ping_agent(500, 1) != RMW_RET_OK)
+    {
+        Serial.println("Waiting for micro-ROS agent...");
+        delay(500);
+    }
     RCCHECK(rclc_support_init(&(this->support), 0, NULL, &(this->allocator)));
 }
 
@@ -138,14 +146,11 @@ bool Configuration::setupHW()
             continue;
         }
 
-        size_t size = configFile.size();
-        char *buffer = new char[size + 1];
-        configFile.readBytes(buffer, size);
-        buffer[size] = '\0'; // Null-terminate the string
+        // Deserialize straight from the file stream: the old path allocated
+        // a heap buffer the size of the file with no upper bound, and a
+        // corrupted/large config could exhaust RAM during boot.
+        DeserializationError error = deserializeJson(doc, configFile);
         configFile.close();
-
-        DeserializationError error = deserializeJson(doc, buffer);
-        delete[] buffer;
         if (!error)
         {
             Serial.printf("Loaded configuration from %s.\n", path);
@@ -162,9 +167,19 @@ bool Configuration::setupHW()
         return false;
     }
 
-    // Extract the wifi configuration
-    String ssid = doc["wifi"]["ssid"];
-    String password = doc["wifi"]["password"];
+    // Extract the wifi configuration. In ArduinoJson v7 a missing key
+    // coerces to the literal string "null" when assigned to a String, so
+    // read the raw values and reject the config instead of connecting with
+    // a bogus SSID/password.
+    const char *ssid_str = doc["wifi"]["ssid"];
+    const char *password_str = doc["wifi"]["password"];
+    if (!ssid_str || ssid_str[0] == '\0' || !password_str)
+    {
+        Serial.println("Missing WiFi SSID or password in configuration.");
+        return false;
+    }
+    String ssid(ssid_str);
+    String password(password_str);
 
     // Extract the IP address from text to IPAddress
     const char *ip_str = doc["wifi"]["ip"];

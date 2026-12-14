@@ -20,9 +20,14 @@ MicroRosPublishers::MicroRosPublishers(int max_publishers, rcl_node_t *node, rcl
     // Synchronize time with the agent. This is refreshed periodically from
     // spinPub(); see syncTimeIfDue().
     Serial.println("[MicroRosPublishers] Synchronizing time with agent...");
-    rmw_uros_sync_session(timeout_ms);
+    // A failed boot sync leaves rmw_uros_epoch_nanos() unusable until the
+    // next successful syncTimeIfDue(); say so instead of claiming success.
+    if (rmw_uros_sync_session(timeout_ms) != RMW_RET_OK)
+    {
+        log_w("Boot time sync failed; periodic resync will keep trying.");
+    }
     this->last_time_sync_ms = millis();
-    Serial.println("[MicroRosPublishers] Time synchronized");
+    Serial.println("[MicroRosPublishers] Time synchronization attempted");
 }
 
 MicroRosPublishers::~MicroRosPublishers()
@@ -161,7 +166,10 @@ void MicroRosPublishers::syncTimeIfDue()
     // Bound the blocking time. 100 ms of no UART draining is ~1.6 kB at the
     // N10's 16.3 kB/s, well inside the 16 kB driver ring buffer, so a resync
     // cannot lose lidar bytes. On failure retry sooner than the full period.
-    if (rmw_uros_sync_session(kTimeSyncTimeoutMs))
+    // rmw_uros_sync_session() returns RMW_RET_OK (0) on success; the old
+    // truthiness test inverted this, so failures waited the full period and
+    // successes retried every second with a blocking sync call.
+    if (rmw_uros_sync_session(kTimeSyncTimeoutMs) == RMW_RET_OK)
     {
         this->last_time_sync_ms = millis();
     }
