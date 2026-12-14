@@ -12,7 +12,11 @@ MyWebServer::MyWebServer()
 
 MyWebServer::~MyWebServer()
 {
-    // Destructor implementation
+    // setup() heap-allocates the server; without this the object (and the
+    // WiFiAP it holds) leaks when a component rollback deletes the web
+    // server.
+    delete this->server;
+    this->server = nullptr;
 }
 
 void MyWebServer::startWifi()
@@ -90,6 +94,14 @@ void MyWebServer::createFileHandlers()
     while (file)
     {
         String filePath = "/" + String(file.name());
+        // The config files carry the Wi-Fi credentials in plaintext. The AP
+        // is open by design, so serving them as static files would expose
+        // them to anyone on the air; /api/read-config remains the only path.
+        if (filePath == "/config.json" || filePath == "/config.bak" || filePath == "/config.tmp")
+        {
+            file = root.openNextFile();
+            continue;
+        }
         Serial.println("Creating handler for: " + filePath);
 
         // Create a handler for each file

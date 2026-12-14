@@ -23,7 +23,7 @@ const pinColorScheme = {
 const pinDefinitions = [
     // GPIO pins (all pins can be used as GPIO)
     ...Array.from({ length: 22 }, (_, i) => ({ number: i, name: `GPIO${i}`, capabilities: ["gpio", "pwm"] })), // GPIO0 to GPIO21
-    ...Array.from({ length: 16 }, (_, i) => ({ number: i + 35, name: `GPIO${i + 35}`, capabilities: ["gpio", "pwm"] })), // GPIO35 to GPIO48
+    ...Array.from({ length: 14 }, (_, i) => ({ number: i + 35, name: `GPIO${i + 35}`, capabilities: ["gpio", "pwm"] })), // GPIO35 to GPIO48 (the ESP32-S3 has no GPIO49/50)
 
     // ADC specific pins
     { number: 1, name: "ADC1_0", capabilities: ["gpio", "adc", "adc1", "pwm"] },
@@ -61,14 +61,17 @@ const pinDefinitions = [
     { number: 36, name: "VSPI_CLK", capabilities: ["gpio", "spi", "pwm"] },
     { number: 37, name: "VSPI_MISO", capabilities: ["gpio", "spi", "pwm"] },
 
-    // UART pins
-    { number: 43, name: "TXD0", capabilities: ["gpio", "uart", "pwm"] },
-    { number: 44, name: "RXD0", capabilities: ["gpio", "uart", "pwm"] },
+    // UART pins. UART0 (GPIO43/44) is reserved for the debug console and the
+    // firmware rejects it for component use, so it is not offered here.
     { number: 17, name: "TXD1", capabilities: ["gpio", "uart", "pwm"] },
     { number: 18, name: "RXD1", capabilities: ["gpio", "uart", "pwm"] },
-    
+
 
     // Special function pins
+    // MODE_PIN is reserved for the boot-mode jumper (main.cpp), not a
+    // component pin. The "strap" tag only groups it into the UI's special
+    // pins list; GPIO5 is NOT an ESP32-S3 strapping pin (those are 0/3/45/46).
+    { number: 5, name: "MODE_PIN (reserved)", capabilities: ["strap"] },
     { number: 0, name: "BOOT", capabilities: ["gpio", "strap", "pwm"] },
     { number: 46, name: "LOG", capabilities: ["gpio", "strap", "pwm"] },
     { number: 45, name: "VSPI", capabilities: ["gpio", "strap", "pwm"] },

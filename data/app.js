@@ -238,9 +238,14 @@ function readConfigFromDevice() {
             throw new Error('Failed to load configuration.');
         })
         .then(data => {
-            // Clear existing components
+            // Clear existing components. releasePin() expects a numeric pin
+            // number, so passing the {number, capabilities} objects did
+            // nothing and left every pin marked as used. Drop the whole list
+            // instead; the components below re-register their pins via
+            // addPin() -> usePin().
             components = [];
-            usedPins.forEach(pin => releasePin(pin));
+            usedPins = [];
+            updatePinLists();
 
             // Populate WiFi settings
             if (data.wifi) {
