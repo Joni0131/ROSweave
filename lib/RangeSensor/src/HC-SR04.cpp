@@ -1,5 +1,6 @@
 #include "HC-SR04.h"
 
+#include <math.h>
 #include <rosidl_runtime_c/string_functions.h>
 
 namespace
@@ -93,6 +94,17 @@ void HC_SR04::infoCallback(rcl_timer_t *timer, int64_t last_call_time)
 {
     // Get corrected epoch time
     int64_t time_ns = rmw_uros_epoch_nanos();
+    if (time_ns <= 0)
+    {
+        // Unsynced epoch: skip instead of publishing unusable stamps.
+        static bool warned_unsynced = false;
+        if (!warned_unsynced)
+        {
+            warned_unsynced = true;
+            Serial.println("[HC-SR04] Epoch not synchronized; skipping info publishes until the next successful time sync.");
+        }
+        return;
+    }
     sensor_msgs__msg__Range *msg = (sensor_msgs__msg__Range *)this->infoTopic->getMsg();
     msg->header.stamp.sec = (int32_t)(time_ns / 1000000000);
     msg->header.stamp.nanosec = (uint32_t)(time_ns % 1000000000);
@@ -102,9 +114,11 @@ void HC_SR04::infoCallback(rcl_timer_t *timer, int64_t last_call_time)
 
     if (distance_cm == 0)
     {
-        // NewPing returns zero when there is no echo. Publishing the maximum
-        // range tells Nav2 "nothing detected" instead of "obstacle at 0 m".
-        msg->range = (float)this->max_range;
+        // NewPing returns zero when there is no echo. +INFINITY is the
+        // standard "no return" value (REP 103 convention for range scans);
+        // publishing max_range instead would tell consumers there is an
+        // obstacle exactly at the maximum range.
+        msg->range = INFINITY;
     }
     else
     {
