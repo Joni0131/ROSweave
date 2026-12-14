@@ -380,16 +380,24 @@ bool MPU9250::readAccelGyro(int16_t *accel, int16_t *gyro)
 
 bool MPU9250::readMagRaw(int16_t *mag)
 {
-    // EXT_SENS_DATA_00..06 hold HXL,HXH,HYL,HZH,HZL,HZH,ST2 from the
+    // EXT_SENS_DATA_00..06 hold HXL,HXH,HYL,HYH,HZL,HZH,ST2 from the
     // burst the internal I2C master keeps refreshing at the sample rate.
     uint8_t buffer[mpu9250::AK8963_BURST_BYTES];
     if (!this->readRegs(mpu9250::REG_EXT_SENS_DATA_00, buffer, mpu9250::AK8963_BURST_BYTES))
     {
         return false;
     }
+    // ST2 bit 3 (HOFL) signals a magnetic sensor overflow; the raw sample
+    // is invalid in that case, so discard it like a failed I2C read.
+    if (buffer[6] & 0x08)
+    {
+        return false;
+    }
+    // Unlike the MPU-9250 accel/gyro (big-endian), the AK8963 data
+    // registers are little-endian (low byte first).
     for (int i = 0; i < 3; i++)
     {
-        mag[i] = (int16_t)(((uint16_t)buffer[2 * i] << 8) | buffer[2 * i + 1]);
+        mag[i] = (int16_t)(((uint16_t)buffer[2 * i + 1] << 8) | buffer[2 * i]);
     }
     return true;
 }
@@ -408,6 +416,20 @@ void MPU9250::imuCallback(rcl_timer_t *timer, int64_t last_call_time)
     }
 
     int64_t time_ns = rmw_uros_epoch_nanos();
+    // An unsynced epoch (boot sync failed) yields sec <= 0 and a wrapped
+    // nanosec field: stamps billions of seconds off, which message filters
+    // and tf2 drop. Skip the publish instead of flooding the host with
+    // unusable samples; syncTimeIfDue() keeps retrying.
+    if (time_ns <= 0)
+    {
+        static bool warned_unsynced = false;
+        if (!warned_unsynced)
+        {
+            warned_unsynced = true;
+            Serial.println("[MPU9250] Epoch not synchronized; skipping IMU publishes until the next successful time sync.");
+        }
+        return;
+    }
     sensor_msgs__msg__Imu *msg = (sensor_msgs__msg__Imu *)this->imuTopic->getMsg();
     msg->header.stamp.sec = (int32_t)(time_ns / 1000000000);
     msg->header.stamp.nanosec = (uint32_t)(time_ns % 1000000000);
@@ -436,13 +458,26 @@ void MPU9250::magCallback(rcl_timer_t *timer, int64_t last_call_time)
     }
 
     int64_t time_ns = rmw_uros_epoch_nanos();
+    if (time_ns <= 0)
+    {
+        // Same guard as imuCallback(): never publish an unsynced stamp.
+        return;
+    }
     sensor_msgs__msg__MagneticField *msg = (sensor_msgs__msg__MagneticField *)this->magTopic->getMsg();
     msg->header.stamp.sec = (int32_t)(time_ns / 1000000000);
     msg->header.stamp.nanosec = (uint32_t)(time_ns % 1000000000);
 
-    msg->magnetic_field.x = mpu9250::rawMagToTesla(mag[0], this->asa[0], true);
-    msg->magnetic_field.y = mpu9250::rawMagToTesla(mag[1], this->asa[1], true);
-    msg->magnetic_field.z = mpu9250::rawMagToTesla(mag[2], this->asa[2], true);
+    // Scale each raw sample with its own AK8963 ASA first, then align the
+    // axes with the MPU-9250 accel/gyro frame (RM-MPU-9250A-00 §9.1): the
+    // magnetometer is mounted rotated, so X_imu = Y_mag, Y_imu = X_mag and
+    // Z_imu = -Z_mag. Publishing the raw AK8963 axes under frame_id imu_link
+    // would feed future mag fusion (madgwick/EKF) a mirrored heading.
+    const double mx = mpu9250::rawMagToTesla(mag[0], this->asa[0], true);
+    const double my = mpu9250::rawMagToTesla(mag[1], this->asa[1], true);
+    const double mz = mpu9250::rawMagToTesla(mag[2], this->asa[2], true);
+    msg->magnetic_field.x = my;
+    msg->magnetic_field.y = mx;
+    msg->magnetic_field.z = -mz;
 
     RCSOFTCHECK(rcl_publish(this->publishers->getPublisher(this->magTopic->getID()), msg, NULL));
 }
