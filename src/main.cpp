@@ -15,7 +15,14 @@ void handleWebServer() {
 void setup() {
   Serial.begin(115200);
   Serial.println("Starting up...");
-  pinMode(MODE_PIN, INPUT); // Set the mode pin as input with pull-up resistor
+  // Internal pull-up: with the jumper cable unplugged the pin would float
+  // and pick a boot mode at random. Cable wiring (boot logic unchanged):
+  //   3V3 -> HIGH -> configuration mode
+  //   GND -> LOW  -> operational mode
+  //   no cable   -> HIGH -> configuration mode
+  // Do NOT jumper to 5V: ESP32-S3 GPIOs are not 5 V tolerant (datasheet
+  // absolute maximum is 3.6 V); use the board's 3V3 pin instead.
+  pinMode(MODE_PIN, INPUT_PULLUP);
   delay(1000); // Wait for a second to stabilize the input
   Serial.println("Checking mode pin...");
   if (digitalRead(MODE_PIN)) {

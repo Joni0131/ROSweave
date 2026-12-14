@@ -19,7 +19,7 @@ private:
     srv_msg service{};
     rosidl_message_type_support_t msg_type_support{};
     rosidl_service_type_support_t srv_type_support{};
-    int timeout; // in ns
+    int timeout; // in ms (createTimer() converts to ns)
     int id = -1;
     bool is_service;
     void (*msg_init)(void *) = nullptr;
@@ -32,6 +32,11 @@ public:
                  void (*msg_fini)(void *) = nullptr);
     GeneralTopic(char *name, size_t name_size, size_t req_size, size_t res_size, int timeout, rosidl_service_type_support_t srv_type_support);
     ~GeneralTopic();
+
+    // Topics are always stored and passed by pointer; a copy would share
+    // the same msg buffer and double-free it in both destructors.
+    GeneralTopic(const GeneralTopic &) = delete;
+    GeneralTopic &operator=(const GeneralTopic &) = delete;
 
     int getID();
     int getTimeout();
