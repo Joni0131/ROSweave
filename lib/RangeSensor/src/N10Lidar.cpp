@@ -162,6 +162,13 @@ N10Lidar::~N10Lidar()
     {
         this->uart->onReceiveError(nullptr);
     }
+    // initTopics() assigned a heap string to header.frame_id; free it so a
+    // rollback (component destroyed at boot) does not leak.
+    if (this->scanTopic != nullptr && this->scanTopic->getMsg() != nullptr)
+    {
+        auto *msg = (sensor_msgs__msg__LaserScan *)this->scanTopic->getMsg();
+        rosidl_runtime_c__String__fini(&msg->header.frame_id);
+    }
     free(this->range_bins);
     free(this->intensity_bins);
 }
@@ -215,6 +222,19 @@ bool N10Lidar::initTopics()
 void N10Lidar::publishScan()
 {
     int64_t time_ns = rmw_uros_epoch_nanos();
+    // An unsynced epoch (boot sync failed) would stamp the scan billions of
+    // seconds off; consumers drop such frames and their filter queues
+    // overflow. Skip the publish instead; syncTimeIfDue() keeps retrying.
+    if (time_ns <= 0)
+    {
+        static bool warned_unsynced = false;
+        if (!warned_unsynced)
+        {
+            warned_unsynced = true;
+            Serial.println("[N10Lidar] Epoch not synchronized; skipping scan publishes until the next successful time sync.");
+        }
+        return;
+    }
     sensor_msgs__msg__LaserScan *msg =
         (sensor_msgs__msg__LaserScan *)this->scanTopic->getMsg();
     msg->header.stamp.sec = (int32_t)(time_ns / 1000000000);
@@ -223,15 +243,25 @@ void N10Lidar::publishScan()
     // scan_time is the time between two consecutive revolutions, and
     // time_increment is the nominal time between adjacent beams. The first
     // publication is a partial revolution, so only trust intervals inside
-    // the N10's plausible range.
+    // the N10's plausible range: it is a 10 Hz device (~0.1 s per
+    // revolution), so anything outside 0.05..0.25 s means the publish loop
+    // stalled (Wi-Fi/UART pause), not a real revolution. Keeping the last
+    // good values then avoids stamping beams seconds into the past, which
+    // tf2/slam_toolbox drop.
+    //
+    // time_increment is NEGATIVE: ScanAccumulator mirrors the clockwise
+    // device angles (360 - angle), so the bin index DEcreases with
+    // acquisition time - bin 0 is filled last (at header.stamp) and the
+    // last bin first (scan_time earlier). A positive increment would place
+    // the final beam scan_time in the FUTURE and break motion deskewing.
     uint32_t now_ms = millis();
     if (this->have_last_publish)
     {
         double scan_time = (double)(now_ms - this->last_publish_ms) / 1000.0;
-        if (scan_time > 0.02 && scan_time < 5.0)
+        if (scan_time > 0.05 && scan_time < 0.25)
         {
             msg->scan_time = (float)scan_time;
-            msg->time_increment = (float)(scan_time / (double)this->bins);
+            msg->time_increment = (float)(-scan_time / (double)this->bins);
         }
     }
     this->last_publish_ms = now_ms;
@@ -518,9 +548,12 @@ N10Lidar::N10FactoryResult N10Lidar::createFromJsonN10(
         Serial.println("[createComponentN10] Invalid topic or update interval.");
         return result;
     }
-    if (bins < 32 || bins > 720)
+    if (bins < 32 || bins > 360)
     {
-        Serial.println("[createComponentN10] bins must be within 32..720.");
+        // 360 bins already match the device's ~1 deg native resolution;
+        // beyond that the ~5.8 kB LaserScan (ranges + intensities) grows
+        // without adding information and stresses the micro-ROS transport.
+        Serial.println("[createComponentN10] bins must be within 32..360.");
         return result;
     }
     if (rangeMin < 0.0 || rangeMax <= rangeMin || rangeMax > 30.0)
